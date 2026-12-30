@@ -428,6 +428,7 @@ func TestHealthReloadCancelsInflightCheckWithoutChangingBackendHealth(t *testing
 	if got := inFlight.Load(); got != 0 {
 		t.Fatalf("in-flight old health check remained active after reload: %d", got)
 	}
+	time.Sleep(10 * time.Millisecond)
 	if !handler.CurrentBackends()[0].IsHealthy() {
 		t.Fatal("cancelled health check marked the unchanged backend unhealthy")
 	}
