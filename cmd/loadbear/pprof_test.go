@@ -49,7 +49,7 @@ func TestPprofDisabledByDefault(t *testing.T) {
 
 func TestPprofEnabledOnlyOnAdminMux(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.Admin.PprofEnabled = true
+	cfg.Admin.Pprof = true
 	cfg.RateLimit.Enabled = false
 	handler, backendServer := newPprofTestHandler(t, &cfg)
 	adminServer := httptest.NewServer(newAdminMux(&cfg, handler))

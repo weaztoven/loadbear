@@ -86,7 +86,7 @@ type ShutdownConfig struct {
 }
 
 type AdminConfig struct {
-	PprofEnabled bool `yaml:"pprof_enabled"`
+	Pprof bool `yaml:"pprof"`
 }
 
 type Config struct {

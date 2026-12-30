@@ -415,29 +415,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	selectionRequest := r.Clone(r.Context())
+	selectionRequest := new(http.Request)
+	*selectionRequest = *r
 	selectionRequest.RemoteAddr = clientIP
 	selected, probe := h.selectBackend(selectionRequest)
 	if selected == nil {
 		h.writePlainText(w, http.StatusServiceUnavailable, "no healthy backend available")
 		return
 	}
-	if r.Header.Get("X-Request-ID") == "" {
-		r.Header.Set("X-Request-ID", requestID)
-	}
 	clientIP = clientIPFromHeader(r, h.config.RateLimit.TrustedProxies)
 	forwardedFor := clientIP
 	if isTrustedProxy(r.RemoteAddr, h.config.RateLimit.TrustedProxies) && r.Header.Get("X-Forwarded-For") != "" {
 		forwardedFor = strings.TrimSpace(r.Header.Get("X-Forwarded-For")) + ", " + remotePeerIP(r.RemoteAddr)
-	}
-	if r.Header.Get("X-Forwarded-Proto") == "" {
-		r.Header.Set("X-Forwarded-Proto", schemeFromRequest(r))
-	}
-	if r.Header.Get("X-Forwarded-Host") == "" {
-		r.Header.Set("X-Forwarded-Host", r.Host)
-	}
-	if r.Header.Get("X-Request-ID") == "" {
-		r.Header.Set("X-Request-ID", requestID)
 	}
 	var serveAttempt func(*backend.Backend, int, *http.Request, bool)
 	serveAttempt = func(current *backend.Backend, attempt int, attemptRequest *http.Request, isProbe bool) {

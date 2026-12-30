@@ -6,6 +6,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$env:GOMAXPROCS = "1"
 $Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $Temp = Join-Path ([System.IO.Path]::GetTempPath()) "loadbear-bench-$PID"
 $Loadbear = Join-Path $Temp "loadbear.exe"
@@ -153,6 +154,7 @@ try {
     Write-Host "Physical CPU cores: $cores"
     Write-Host "Logical CPU cores: $([Environment]::ProcessorCount)"
     Write-Host "Go: $(& go version)"
+    Write-Host "GOMAXPROCS: $env:GOMAXPROCS"
     Write-Host "Duration: $Duration; warmup: $Warmup; concurrency: $Concurrency; runs per scenario: $Runs"
     Write-Host ""
 

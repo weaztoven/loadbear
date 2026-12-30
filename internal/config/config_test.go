@@ -3,12 +3,96 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"gopkg.in/yaml.v3"
 )
+
+var readmeFieldPattern = regexp.MustCompile("(?m)^\\| `([^`]+)` \\|")
+
+func configurableFields(t reflect.Type, prefix string) map[string]bool {
+	fields := make(map[string]bool)
+	for i := 0; i < t.NumField(); i++ {
+		field := t.Field(i)
+		tag := strings.Split(field.Tag.Get("yaml"), ",")[0]
+		if tag == "" || tag == "-" {
+			continue
+		}
+		name := tag
+		if prefix != "" {
+			name = prefix + "." + tag
+		}
+		kind := field.Type
+		if kind.Kind() == reflect.Ptr {
+			kind = kind.Elem()
+		}
+		if kind.Kind() == reflect.Slice {
+			element := kind.Elem()
+			if element.Kind() == reflect.Struct && element.PkgPath() != "" {
+				for fieldName := range configurableFields(element, name+"[]") {
+					fields[fieldName] = true
+				}
+			} else {
+				fields[name] = true
+			}
+		} else if kind.Kind() == reflect.Struct && kind.PkgPath() != "" &&
+			kind != reflect.TypeOf(YAMLDuration(0)) {
+			for fieldName := range configurableFields(kind, name) {
+				fields[fieldName] = true
+			}
+		} else {
+			fields[name] = true
+		}
+	}
+	return fields
+}
+
+func readmeConfigFields(t *testing.T) map[string]bool {
+	t.Helper()
+	data, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := make(map[string]bool)
+	inTable := false
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "## Configuration reference") {
+			inTable = true
+			continue
+		}
+		if inTable && strings.HasPrefix(line, "## ") {
+			break
+		}
+		match := readmeFieldPattern.FindStringSubmatch(line)
+		if match != nil {
+			fields[match[1]] = true
+		}
+	}
+	return fields
+}
+
+func TestREADMEConfigurationFieldsMatchConfigStructs(t *testing.T) {
+	structFields := configurableFields(reflect.TypeOf(Config{}), "")
+	readmeFields := readmeConfigFields(t)
+
+	for field := range structFields {
+		if !readmeFields[field] {
+			t.Errorf("config field %q exists in structs but is missing from README configuration table", field)
+		}
+	}
+	for field := range readmeFields {
+		if field == "backends" {
+			continue
+		}
+		if !structFields[field] {
+			t.Errorf("README configuration table field %q does not exist in config structs", field)
+		}
+	}
+}
 
 func validConfig() Config {
 	cfg := DefaultConfig()
@@ -104,14 +188,14 @@ func TestTunnelErrorCircuitConfigDefaultsAndNoWindow(t *testing.T) {
 	}
 }
 
-func TestAdminPprofEnabledMustBeBoolean(t *testing.T) {
+func TestAdminPprofMustBeBoolean(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	data := []byte("backends:\n  - url: http://127.0.0.1:8081\n    weight: 1\nadmin:\n  pprof_enabled: enabled\n")
+	data := []byte("backends:\n  - url: http://127.0.0.1:8081\n    weight: 1\nadmin:\n  pprof: enabled\n")
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Load(path); err == nil {
-		t.Fatal("non-boolean admin.pprof_enabled value was accepted")
+		t.Fatal("non-boolean admin.pprof value was accepted")
 	}
 }
 
@@ -145,7 +229,7 @@ func TestLoadDefaultsAndEnvironmentOverrides(t *testing.T) {
 	if defaults.AdminListen != "127.0.0.1:9090" {
 		t.Fatalf("admin listen default = %q", defaults.AdminListen)
 	}
-	if defaults.Admin.PprofEnabled {
+	if defaults.Admin.Pprof {
 		t.Fatal("admin pprof should be disabled by default")
 	}
 }

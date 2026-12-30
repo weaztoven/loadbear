@@ -134,7 +134,7 @@ func newAdminMux(cfg *config.Config, handler *proxy.Handler) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/status", handler.StatusEndpoint)
 	mux.HandleFunc("/metrics", handler.MetricsEndpoint)
-	if cfg.Admin.PprofEnabled {
+	if cfg.Admin.Pprof {
 		mux.HandleFunc("/debug/pprof/", pprof.Index)
 		mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
 		mux.HandleFunc("/debug/pprof/profile", pprof.Profile)

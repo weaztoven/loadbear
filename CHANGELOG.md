@@ -5,12 +5,17 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.4.0] - 2026-11-15
+## [0.4.1] - 2026-12-30
 
 ### Added
 
 - Tunnel active gauges, duration histogram, and per-backend close-reason counters; ambiguous close causes are reported as `unknown`.
 - Opt-in `proxy.circuit_count_tunnel_errors` breaker accounting for upstream tunnel I/O errors only. Clean upstream closes are never counted because a normal WebSocket close handshake is indistinguishable at the TCP level; the feature defaults off.
+- Release automation for tagged binaries, SHA256SUMS, and a multi-arch GHCR container image; manual workflow dispatch builds only and publishes nothing.
+
+### Changed
+
+- The opt-in admin profiling flag is named `admin.pprof` instead of `admin.pprof_enabled`; this is an unreleased configuration rename and no compatibility alias is provided.
 
 
 ## [0.3.0] - 2026-11-15
