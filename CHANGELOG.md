@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed flaky `TestHealthReloadCancelsInflightCheckWithoutChangingBackendHealth` test by adding retry loop for health check cancellation
 - Fixed `golangci-lint` CI failure by adding `setup-go` step to lint job
 - Reverted `.golangci.yml` to v1 schema for compatibility with golangci-lint v1.64.8
+- Fixed release build failure on all 6 platform jobs: `-trimpath` was incorrectly passed inside `-ldflags` (it is a `go build` flag, not a linker flag), causing the Go linker to dump usage and exit 1
+- Added `-buildvcs=false` to release builds for reliable CI builds without VCS metadata
 
 ### CI/CD
 - Pinned Go version to `1.24` in test and lint jobs
