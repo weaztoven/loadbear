@@ -50,13 +50,13 @@ jobs:
           fi
           commit="${GITHUB_SHA}"
           build_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          ldflags="-s -w -trimpath -X github.com/weaztoven/loadbear/internal/version.Version=${version} -X github.com/weaztoven/loadbear/internal/version.Commit=${commit} -X github.com/weaztoven/loadbear/internal/version.BuildDate=${build_date}"
+          ldflags="-s -w -X github.com/weaztoven/loadbear/internal/version.Version=${version} -X github.com/weaztoven/loadbear/internal/version.Commit=${commit} -X github.com/weaztoven/loadbear/internal/version.BuildDate=${build_date}"
           mkdir -p dist
           binary="loadbear"
           if [[ "${GOOS}" == "windows" ]]; then
             binary="loadbear.exe"
           fi
-          go build -trimpath -ldflags "${ldflags}" -o "dist/${binary}" ./cmd/loadbear
+          go build -trimpath -buildvcs=false -ldflags "${ldflags}" -o "dist/${binary}" ./cmd/loadbear
           archive="loadbear-${GITHUB_REF_NAME:-dry-run}-${GOOS}-${GOARCH}"
           package_dir="${archive}"
           mkdir -p "${package_dir}"
