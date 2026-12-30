@@ -5,6 +5,19 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.3] - 2026-12-30
+
+### Fixed
+- Fixed flaky `TestHealthReloadCancelsInflightCheckWithoutChangingBackendHealth` test by adding retry loop for health check cancellation
+- Fixed `golangci-lint` CI failure by adding `setup-go` step to lint job
+- Reverted `.golangci.yml` to v1 schema for compatibility with golangci-lint v1.64.8
+
+### CI/CD
+- Pinned Go version to `1.24` in test and lint jobs
+- Pinned `golangci-lint` version to `v1.64.8` in CI workflow
+- Added `setup-go@v5` with Go 1.24 to lint job to prevent typecheck errors with newer Go versions
+
+
 ## [0.4.2] - 2026-12-30
 
 ### Fixed
