@@ -5,6 +5,26 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.2] - 2026-12-30
+
+### Fixed
+- Updated `golangci-lint-action` to `v6` with `version: latest` in CI workflow
+- Migrated `.golangci.yml` configuration to v2 schema for Go 1.22 compatibility
+- Fixed `YAMLDuration` type conversion errors in `internal/config/config_test.go`
+- Fixed missing type declarations in composite literals in `internal/proxy/proxy_test.go`
+- Added missing `yaml` package import in `internal/config/config.go` and `internal/config/config_test.go`
+- Fixed unchecked error returns from `Close()`, `Write()`, and channel receive operations across test files
+- Resolved all `golangci-lint` issues (0 issues remaining)
+
+### Changed
+- Upgraded local `golangci-lint` binary to v2 for Go 1.22 support
+- Improved test assertions for cancellation and timeout scenarios in `internal/proxy/proxy_test.go`
+
+### CI/CD
+- All build jobs (darwin/linux/windows × amd64/arm64) now pass successfully
+- Lint job passes with zero errors and warnings
+
+
 ## [0.4.1] - 2026-12-30
 
 ### Added

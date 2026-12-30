@@ -27,7 +27,7 @@ func configurableFields(t reflect.Type, prefix string) map[string]bool {
 			name = prefix + "." + tag
 		}
 		kind := field.Type
-		if kind.Kind() == reflect.Ptr {
+		if kind.Kind() == reflect.Pointer {
 			kind = kind.Elem()
 		}
 		if kind.Kind() == reflect.Slice {
@@ -116,23 +116,23 @@ func TestConfigValidation(t *testing.T) {
 		{name: "duplicate backend", change: func(c *Config) { c.Backends = append(c.Backends, c.Backends[0]) }, wantField: "backends[1].url"},
 		{name: "zero weight", change: func(c *Config) { c.Backends[0].Weight = 0 }, wantField: "backends[0].weight"},
 		{name: "negative weight", change: func(c *Config) { c.Backends[0].Weight = -1 }, wantField: "backends[0].weight"},
-		{name: "health interval", change: func(c *Config) { c.Health.Interval = 0 }, wantField: "health.interval"},
-		{name: "health timeout", change: func(c *Config) { c.Health.Timeout = 0 }, wantField: "health.timeout"},
+		{name: "health interval", change: func(c *Config) { c.Health.Interval = YAMLDuration(0) }, wantField: "health.interval"},
+		{name: "health timeout", change: func(c *Config) { c.Health.Timeout = YAMLDuration(0) }, wantField: "health.timeout"},
 		{name: "healthy threshold", change: func(c *Config) { c.Health.HealthyThreshold = 0 }, wantField: "health.healthy_threshold"},
 		{name: "unhealthy threshold", change: func(c *Config) { c.Health.UnhealthyThreshold = 0 }, wantField: "health.unhealthy_threshold"},
-		{name: "idle connection timeout", change: func(c *Config) { c.Proxy.IdleConnTimeout = 0 }, wantField: "proxy.idle_conn_timeout"},
-		{name: "response header timeout", change: func(c *Config) { c.Proxy.ResponseHeaderTimeout = 0 }, wantField: "proxy.response_header_timeout"},
-		{name: "TLS handshake timeout", change: func(c *Config) { c.Proxy.TLSHandshakeTimeout = 0 }, wantField: "proxy.tls_handshake_timeout"},
-		{name: "dial timeout", change: func(c *Config) { c.Proxy.DialTimeout = 0 }, wantField: "proxy.dial_timeout"},
-		{name: "request timeout", change: func(c *Config) { c.Proxy.RequestTimeout = 0 }, wantField: "proxy.request_timeout"},
+		{name: "idle connection timeout", change: func(c *Config) { c.Proxy.IdleConnTimeout = YAMLDuration(0) }, wantField: "proxy.idle_conn_timeout"},
+		{name: "response header timeout", change: func(c *Config) { c.Proxy.ResponseHeaderTimeout = YAMLDuration(0) }, wantField: "proxy.response_header_timeout"},
+		{name: "TLS handshake timeout", change: func(c *Config) { c.Proxy.TLSHandshakeTimeout = YAMLDuration(0) }, wantField: "proxy.tls_handshake_timeout"},
+		{name: "dial timeout", change: func(c *Config) { c.Proxy.DialTimeout = YAMLDuration(0) }, wantField: "proxy.dial_timeout"},
+		{name: "request timeout", change: func(c *Config) { c.Proxy.RequestTimeout = YAMLDuration(0) }, wantField: "proxy.request_timeout"},
 		{name: "retry attempts", change: func(c *Config) { c.Proxy.RetryMaxAttempts = 0 }, wantField: "proxy.retry_max_attempts"},
-		{name: "retry backoff", change: func(c *Config) { c.Proxy.RetryBackoff = 0 }, wantField: "proxy.retry_backoff"},
-		{name: "circuit cooldown", change: func(c *Config) { c.Proxy.CircuitCooldown = 0 }, wantField: "proxy.circuit_cooldown"},
+		{name: "retry backoff", change: func(c *Config) { c.Proxy.RetryBackoff = YAMLDuration(0) }, wantField: "proxy.retry_backoff"},
+		{name: "circuit cooldown", change: func(c *Config) { c.Proxy.CircuitCooldown = YAMLDuration(0) }, wantField: "proxy.circuit_cooldown"},
 		{name: "rate", change: func(c *Config) { c.RateLimit.Rate = 0 }, wantField: "rate_limit.rate"},
 		{name: "burst", change: func(c *Config) { c.RateLimit.Burst = 0 }, wantField: "rate_limit.burst"},
-		{name: "rate window", change: func(c *Config) { c.RateLimit.Window = 0 }, wantField: "rate_limit.window"},
+		{name: "rate window", change: func(c *Config) { c.RateLimit.Window = YAMLDuration(0) }, wantField: "rate_limit.window"},
 		{name: "invalid trusted proxy", change: func(c *Config) { c.RateLimit.TrustedProxies = []string{"not-an-ip"} }, wantField: "rate_limit.trusted_proxies[0]"},
-		{name: "shutdown grace", change: func(c *Config) { c.Shutdown.GracePeriod = 0 }, wantField: "shutdown.grace_period"},
+		{name: "shutdown grace", change: func(c *Config) { c.Shutdown.GracePeriod = YAMLDuration(0) }, wantField: "shutdown.grace_period"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

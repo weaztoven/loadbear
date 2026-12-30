@@ -128,7 +128,7 @@ func (c *Checker) check(b *backend.Backend) bool {
 		}
 		return c.recordResult(b, false, 0, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	return c.recordResult(b, resp.StatusCode >= 200 && resp.StatusCode < 400, resp.StatusCode, nil)
 }
 

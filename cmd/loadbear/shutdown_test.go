@@ -31,7 +31,7 @@ func startUpgradeProxy(t *testing.T, logOutput io.Writer) (*http.Server, *proxy.
 		if err != nil {
 			return
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 		_, _ = fmt.Fprint(rw, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
 		if rw.Flush() != nil {
 			return
@@ -134,12 +134,12 @@ func TestShutdownForceClosesUpgradedConnectionAfterGrace(t *testing.T) {
 
 func TestNormalRequestStillWorksWithTunnelTracking(t *testing.T) {
 	server, handler, _, conn := startUpgradeProxy(t, nil)
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	response, err := http.Get("http://" + server.Addr + "/normal")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
 		t.Fatal(err)

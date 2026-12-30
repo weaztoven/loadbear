@@ -18,7 +18,7 @@ func TestHealthThresholdTransitions(t *testing.T) {
 	status.Store(http.StatusOK)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(int(status.Load()))
-		fmt.Fprintln(w, "health")
+		_, _ = fmt.Fprintln(w, "health")
 	}))
 	defer server.Close()
 	b, err := backend.New(server.URL, 1)

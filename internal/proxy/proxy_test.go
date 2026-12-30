@@ -111,7 +111,7 @@ func TestRoundRobinDistributionAcrossThreeBackends(t *testing.T) {
 		servers[i] = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			counts[index].Add(1)
 			responses[index] = fmt.Sprintf("backend-%d", index+1)
-			fmt.Fprint(w, responses[index])
+			_, _ = fmt.Fprint(w, responses[index])
 		}))
 		defer servers[i].Close()
 	}
@@ -162,7 +162,7 @@ func TestWebSocketUpgradePassthrough(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 		_, _ = fmt.Fprint(rw, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
 		if err := rw.Flush(); err != nil {
 			return
@@ -179,7 +179,7 @@ func TestWebSocketUpgradePassthrough(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	if _, err := fmt.Fprintf(conn, "GET /socket HTTP/1.1\r\nHost: proxy.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"); err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +260,7 @@ func TestUpgradeRequestsAreNotRetried(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	if _, err := fmt.Fprint(conn, "GET /socket HTTP/1.1\r\nHost: proxy.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"); err != nil {
 		t.Fatal(err)
 	}
@@ -281,10 +281,10 @@ func TestFailoverAndRecovery(t *testing.T) {
 	var firstHits atomic.Int32
 	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		firstHits.Add(1)
-		fmt.Fprint(w, "first")
+		_, _ = fmt.Fprint(w, "first")
 	}))
 	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, "second")
+		_, _ = fmt.Fprint(w, "second")
 	}))
 	secondURL := second.URL
 	second.Close()
@@ -300,9 +300,9 @@ func TestFailoverAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("restart backend listener: %v", err)
 	}
-	recovered := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "second") })}
+	recovered := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = fmt.Fprint(w, "second") })}
 	go func() { _ = recovered.Serve(listener) }()
-	defer recovered.Close()
+	defer func() { _ = recovered.Close() }()
 	backends[1].SetHealthy(true)
 	res = perform(h, http.MethodGet, make(http.Header))
 	if res.Code != http.StatusOK {
@@ -839,7 +839,8 @@ func TestLeastConnectionsActiveCountReleasedOnTimeoutAndCancel(t *testing.T) {
 				cancel()
 			}
 			select {
-			case <-result:
+			case err := <-result:
+				t.Logf("proxy request completed: %v", err)
 			case <-time.After(time.Second):
 				t.Fatal("proxy request did not terminate")
 			}
@@ -896,7 +897,8 @@ func TestCancelledHalfOpenProbeCanBeAdmittedAgain(t *testing.T) {
 	}
 	cancel()
 	select {
-	case <-result:
+	case err := <-result:
+		t.Logf("cancelled probe completed: %v", err)
 	case <-time.After(time.Second):
 		t.Fatal("cancelled probe did not return")
 	}
@@ -1025,7 +1027,7 @@ func mustServerURL(t *testing.T, raw string) *httptest.Server {
 
 func TestCircuitBreakerTransitions(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, "ok")
+		_, _ = fmt.Fprint(w, "ok")
 	}))
 	defer server.Close()
 	h, backends := testHandler(t, testConfig(), server)
@@ -1067,7 +1069,7 @@ func TestProxyErrorStatusesAndPlainTextBodies(t *testing.T) {
 	t.Run("gateway timeout", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			time.Sleep(100 * time.Millisecond)
-			fmt.Fprint(w, "late")
+			_, _ = fmt.Fprint(w, "late")
 		}))
 		defer server.Close()
 		cfg := testConfig()
@@ -1091,7 +1093,7 @@ func TestRequestIDAndForwardedHeaders(t *testing.T) {
 	var received http.Header
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		received = r.Header.Clone()
-		fmt.Fprint(w, "ok")
+		_, _ = fmt.Fprint(w, "ok")
 	}))
 	defer server.Close()
 	h, _ := testHandler(t, testConfig(), server)
@@ -1124,7 +1126,7 @@ func TestRateLimitResponseAndTrustedForwarding(t *testing.T) {
 	var received string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		received = r.Header.Get("X-Forwarded-For")
-		fmt.Fprint(w, "ok")
+		_, _ = fmt.Fprint(w, "ok")
 	}))
 	defer server.Close()
 	cfg := testConfig()
@@ -1164,7 +1166,7 @@ func TestRateLimitResponseAndTrustedForwarding(t *testing.T) {
 }
 
 func TestHeaderAndURLHelpers(t *testing.T) {
-	headers := http.Header{"Connection": {"X-Remove"}, "X-Remove": {"value"}, "Keep-Alive": {"timeout=5"}, "Upgrade": {"websocket"}, "X-Keep": {"value"}}
+	headers := http.Header{"Connection": []string{"X-Remove"}, "X-Remove": []string{"value"}, "Keep-Alive": []string{"timeout=5"}, "Upgrade": []string{"websocket"}, "X-Keep": []string{"value"}}
 	stripHopByHopHeaders(headers)
 	for _, key := range []string{"Connection", "Keep-Alive", "Upgrade", "Proxy-Authenticate", "Proxy-Authorization", "TE", "Trailer", "Transfer-Encoding"} {
 		if headers.Get(key) != "" {
@@ -1219,7 +1221,7 @@ func TestClientIPAndRequestIDHelpers(t *testing.T) {
 }
 
 func TestStatusAndEndpointMethods(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "ok") }))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = fmt.Fprint(w, "ok") }))
 	defer server.Close()
 	h, backends := testHandler(t, testConfig(), server)
 	if got := len(h.Status()); got != 1 {
