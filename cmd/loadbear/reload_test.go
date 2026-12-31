@@ -68,6 +68,36 @@ func newReloadTestManager(t *testing.T, cfg *config.Config, logger *slog.Logger)
 	return manager, handler, checker
 }
 
+func TestRequestTimeoutBudgetReloadAppliesToHandler(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	initial := reloadTestConfig("round_robin", server)
+	initial.Proxy.RequestTimeoutBudget = config.YAMLDuration(0)
+	manager, handler, _ := newReloadTestManager(t, initial, nil)
+
+	updated := reloadTestConfig("round_robin", server)
+	updated.Proxy.RequestTimeoutBudget = config.YAMLDuration(30 * time.Millisecond)
+	if err := manager.Reload(updated); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "http://proxy.test/", nil))
+		result <- recorder
+	}()
+	select {
+	case recorder := <-result:
+		if recorder.Code != http.StatusGatewayTimeout {
+			t.Fatalf("reloaded timeout budget status = %d; want 504", recorder.Code)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("reloaded timeout budget did not bound request")
+	}
+}
+
 func TestPassiveHealthReloadUpdatesUnchangedBackendSettings(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)

@@ -72,6 +72,7 @@ type ProxyConfig struct {
 	TLSHandshakeTimeout      YAMLDuration `yaml:"tls_handshake_timeout"`
 	DialTimeout              YAMLDuration `yaml:"dial_timeout"`
 	RequestTimeout           YAMLDuration `yaml:"request_timeout"`
+	RequestTimeoutBudget     YAMLDuration `yaml:"request_timeout_budget"`
 	RetryMaxAttempts         int          `yaml:"retry_max_attempts"`
 	RetryBackoff             YAMLDuration `yaml:"retry_backoff"`
 	CircuitFailureThreshold  int          `yaml:"circuit_failure_threshold"`
@@ -139,6 +140,7 @@ func DefaultConfig() Config {
 			TLSHandshakeTimeout:     YAMLDuration(10 * time.Second),
 			DialTimeout:             YAMLDuration(5 * time.Second),
 			RequestTimeout:          YAMLDuration(30 * time.Second),
+			RequestTimeoutBudget:    YAMLDuration(0),
 			RetryMaxAttempts:        2,
 			RetryBackoff:            YAMLDuration(100 * time.Millisecond),
 			CircuitFailureThreshold: 5,
@@ -264,6 +266,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Proxy.RequestTimeout.Duration() <= 0 {
 		return errors.New("proxy.request_timeout must be positive")
+	}
+	if c.Proxy.RequestTimeoutBudget.Duration() < 0 {
+		return errors.New("proxy.request_timeout_budget must be positive or omitted")
 	}
 	if c.Proxy.RetryMaxAttempts < 1 {
 		return errors.New("proxy.retry_max_attempts must be at least 1")

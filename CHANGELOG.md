@@ -5,6 +5,14 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Added optional `proxy.request_timeout_budget` for one deadline covering all upstream attempts and retry backoff.
+
+### Changed
+- Documented that `proxy.retry_max_attempts` is a total-attempt limit (initial attempt plus retries); `1` disables retries.
+
 ## [0.4.4] - 2026-12-31
 
 ### Added

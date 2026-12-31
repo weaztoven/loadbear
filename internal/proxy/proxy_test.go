@@ -313,6 +313,107 @@ func TestFailoverAndRecovery(t *testing.T) {
 	}
 }
 
+func TestDefaultRetryConfigBehaviorRegression(t *testing.T) {
+	cfg := config.DefaultConfig()
+	if cfg.Proxy.RetryMaxAttempts != 2 {
+		t.Fatalf("default retry_max_attempts = %d; want v0.4.x default 2 total attempts", cfg.Proxy.RetryMaxAttempts)
+	}
+	if cfg.Proxy.RequestTimeoutBudget.Duration() != 0 {
+		t.Fatalf("default request_timeout_budget = %s; want disabled", cfg.Proxy.RequestTimeoutBudget.Duration())
+	}
+
+	failing := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	failingURL := failing.URL
+	failing.Close()
+	fallbackHits := atomic.Int32{}
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fallbackHits.Add(1)
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer fallback.Close()
+	cfg.RateLimit.Enabled = false
+	h, _ := testHandler(t, &cfg, fallback, mustServerURL(t, failingURL))
+	res := perform(h, http.MethodGet, make(http.Header))
+	if res.Code != http.StatusAccepted || fallbackHits.Load() != 1 {
+		t.Fatalf("default retry behavior = status %d fallback hits %d; want 202 and 1", res.Code, fallbackHits.Load())
+	}
+	cfg.Proxy.RetryMaxAttempts = 1
+	h, backends := testHandler(t, &cfg, fallback, mustServerURL(t, failingURL))
+	res = perform(h, http.MethodGet, make(http.Header))
+	if res.Code != http.StatusBadGateway {
+		t.Fatalf("retry disabled status = %d; want 502", res.Code)
+	}
+	if backends[0].TotalRequests.Load() != 0 {
+		t.Fatalf("retry disabled fallback requests = %d; want 0", backends[0].TotalRequests.Load())
+	}
+}
+
+func TestRequestTimeoutBudgetStopsSlowBackendWithoutExtraAttempt(t *testing.T) {
+	slow := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer slow.Close()
+	cfg := testConfig()
+	cfg.Proxy.RequestTimeoutBudget = config.YAMLDuration(40 * time.Millisecond)
+	cfg.Proxy.RetryBackoff = config.YAMLDuration(10 * time.Millisecond)
+	h, _ := testHandler(t, cfg, slow)
+	start := time.Now()
+	res := perform(h, http.MethodGet, make(http.Header))
+	elapsed := time.Since(start)
+	if res.Code != http.StatusGatewayTimeout {
+		t.Fatalf("slow budget status = %d; want 504", res.Code)
+	}
+	if elapsed > time.Second {
+		t.Fatalf("slow budget elapsed %s; want bounded by deadline", elapsed)
+	}
+}
+
+func TestRequestTimeoutBudgetExhaustedMidRetryChain(t *testing.T) {
+	failing := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	failingURL := failing.URL
+	failing.Close()
+	slowHits := atomic.Int32{}
+	slow := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		slowHits.Add(1)
+		<-r.Context().Done()
+	}))
+	defer slow.Close()
+	cfg := testConfig()
+	cfg.Proxy.RequestTimeoutBudget = config.YAMLDuration(40 * time.Millisecond)
+	cfg.Proxy.RetryBackoff = config.YAMLDuration(20 * time.Millisecond)
+	cfg.Proxy.RetryMaxAttempts = 3
+	h, _ := testHandler(t, cfg, slow, mustServerURL(t, failingURL))
+	res := perform(h, http.MethodGet, make(http.Header))
+	if res.Code != http.StatusGatewayTimeout {
+		t.Fatalf("mid-retry-chain status = %d; want 504", res.Code)
+	}
+	if got := slowHits.Load(); got > 1 {
+		t.Fatalf("slow attempt count = %d; want at most 1", got)
+	}
+}
+
+func TestPassiveHealthFailureCountedOnceAcrossRetry(t *testing.T) {
+	failing := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	failingURL := failing.URL
+	failing.Close()
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer fallback.Close()
+	cfg := testConfig()
+	cfg.PassiveHealth.Enabled = true
+	cfg.PassiveHealth.FailureThreshold = 2
+	cfg.PassiveHealth.EjectionCooldown = config.YAMLDuration(time.Second)
+	h, backends := testHandler(t, cfg, fallback, mustServerURL(t, failingURL))
+	res := perform(h, http.MethodGet, make(http.Header))
+	if res.Code != http.StatusAccepted {
+		t.Fatalf("retry status = %d; want 202", res.Code)
+	}
+	if backends[1].GetCircuitState() != backend.CircuitClosed {
+		t.Fatalf("one passive transport failure was double-counted: circuit=%s", backends[1].GetCircuitState())
+	}
+}
+
 func TestRetryOnlyForIdempotentMethods(t *testing.T) {
 	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodPost} {
 		t.Run(method, func(t *testing.T) {
@@ -859,6 +960,7 @@ func TestRetryDoesNotRetryAfterResponseHeaders(t *testing.T) {
 	}))
 	defer fallback.Close()
 	cfg := testConfig()
+	cfg.Proxy.RequestTimeoutBudget = config.YAMLDuration(time.Second)
 	h, _ := testHandler(t, cfg, fallback, drop)
 	proxyServer := httptest.NewServer(h)
 	defer proxyServer.Close()

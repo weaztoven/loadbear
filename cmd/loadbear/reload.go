@@ -108,6 +108,7 @@ func (m *reloadManager) Reload(updated *config.Config) error {
 		m.healthChecker.Stop()
 	}
 	m.handler.ReplaceBackendSet(newBackends, strategy, weightUpdates)
+	m.handler.ConfigureRequestTimeoutBudget(updated.Proxy.RequestTimeoutBudget.Duration())
 	if healthSettingsChanged {
 		m.healthChecker = health.New(newBackends, healthConfig.Path, healthConfig.Interval.Duration(),
 			healthConfig.Timeout.Duration(), healthConfig.HealthyThreshold, healthConfig.UnhealthyThreshold, m.logger)

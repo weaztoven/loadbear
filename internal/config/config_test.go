@@ -127,6 +127,7 @@ func TestConfigValidation(t *testing.T) {
 		{name: "TLS handshake timeout", change: func(c *Config) { c.Proxy.TLSHandshakeTimeout = YAMLDuration(0) }, wantField: "proxy.tls_handshake_timeout"},
 		{name: "dial timeout", change: func(c *Config) { c.Proxy.DialTimeout = YAMLDuration(0) }, wantField: "proxy.dial_timeout"},
 		{name: "request timeout", change: func(c *Config) { c.Proxy.RequestTimeout = YAMLDuration(0) }, wantField: "proxy.request_timeout"},
+		{name: "negative request timeout budget", change: func(c *Config) { c.Proxy.RequestTimeoutBudget = YAMLDuration(-time.Second) }, wantField: "proxy.request_timeout_budget"},
 		{name: "retry attempts", change: func(c *Config) { c.Proxy.RetryMaxAttempts = 0 }, wantField: "proxy.retry_max_attempts"},
 		{name: "retry backoff", change: func(c *Config) { c.Proxy.RetryBackoff = YAMLDuration(0) }, wantField: "proxy.retry_backoff"},
 		{name: "circuit cooldown", change: func(c *Config) { c.Proxy.CircuitCooldown = YAMLDuration(0) }, wantField: "proxy.circuit_cooldown"},
@@ -226,6 +227,7 @@ func TestLoadDefaultsAndEnvironmentOverrides(t *testing.T) {
 	defaults := DefaultConfig()
 	if cfg.AdminListen != defaults.AdminListen || cfg.LogFormat != defaults.LogFormat ||
 		cfg.Strategy != defaults.Strategy || cfg.Health.Path != defaults.Health.Path ||
+		cfg.Proxy.RequestTimeoutBudget.Duration() != 0 ||
 		cfg.PassiveHealth.Enabled != false ||
 		cfg.PassiveHealth.FailureThreshold != 5 ||
 		cfg.PassiveHealth.EjectionCooldown.Duration() != 30*time.Second ||

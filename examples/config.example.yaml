@@ -33,6 +33,7 @@ proxy:
   tls_handshake_timeout: "10s"
   dial_timeout: "5s"
   request_timeout: "30s"
+  # request_timeout_budget: "2s" # Optional: single deadline across all attempts
   retry_max_attempts: 2
   retry_backoff: "100ms"
   circuit_failure_threshold: 5

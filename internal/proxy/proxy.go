@@ -28,15 +28,16 @@ import (
 var errResponseRetryHandled = errors.New("configured failure response retry handled")
 
 type Handler struct {
-	mu          sync.RWMutex
-	config      *config.Config
-	logger      *slog.Logger
-	backends    []*backend.Backend
-	strategy    balancer.Strategy
-	transport   *http.Transport
-	bufferPool  *reverseProxyBufferPool
-	metrics     *metrics.Metrics
-	rateLimiter *ratelimit.RateLimiter
+	mu                   sync.RWMutex
+	config               *config.Config
+	logger               *slog.Logger
+	backends             []*backend.Backend
+	strategy             balancer.Strategy
+	transport            *http.Transport
+	bufferPool           *reverseProxyBufferPool
+	metrics              *metrics.Metrics
+	rateLimiter          *ratelimit.RateLimiter
+	requestTimeoutBudget time.Duration
 
 	tunnelMu        sync.Mutex
 	tunnels         map[net.Conn]*tunnelLifecycle
@@ -197,16 +198,17 @@ func NewHandler(cfg *config.Config, logger *slog.Logger, strategy balancer.Strat
 		ForceAttemptHTTP2:     true,
 	}
 	handler := &Handler{
-		config:        cfg,
-		logger:        logger,
-		backends:      backends,
-		strategy:      strategy,
-		transport:     transport,
-		bufferPool:    &reverseProxyBufferPool{},
-		metrics:       metricsCollector,
-		rateLimiter:   ratelimit.New(cfg.RateLimit.Rate, cfg.RateLimit.Burst, cfg.RateLimit.Window.Duration()),
-		tunnels:       make(map[net.Conn]*tunnelLifecycle),
-		tunnelChanged: make(chan struct{}, 1),
+		config:               cfg,
+		logger:               logger,
+		backends:             backends,
+		strategy:             strategy,
+		transport:            transport,
+		bufferPool:           &reverseProxyBufferPool{},
+		metrics:              metricsCollector,
+		rateLimiter:          ratelimit.New(cfg.RateLimit.Rate, cfg.RateLimit.Burst, cfg.RateLimit.Window.Duration()),
+		requestTimeoutBudget: cfg.Proxy.RequestTimeoutBudget.Duration(),
+		tunnels:              make(map[net.Conn]*tunnelLifecycle),
+		tunnelChanged:        make(chan struct{}, 1),
 	}
 	if cfg.RateLimit.Enabled {
 		evictionInterval := cfg.RateLimit.Window.Duration() / 2
@@ -362,6 +364,18 @@ func (h *Handler) ReplaceBackendSet(backends []*backend.Backend, strategy balanc
 	}
 }
 
+func (h *Handler) ConfigureRequestTimeoutBudget(budget time.Duration) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.requestTimeoutBudget = budget
+}
+
+func (h *Handler) requestTimeoutBudgetValue() time.Duration {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.requestTimeoutBudget
+}
+
 func (h *Handler) currentBackends() []*backend.Backend {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
@@ -370,6 +384,11 @@ func (h *Handler) currentBackends() []*backend.Backend {
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
+	if budget := h.requestTimeoutBudgetValue(); budget > 0 {
+		ctx, cancel := context.WithTimeout(r.Context(), budget)
+		defer cancel()
+		r = r.WithContext(ctx)
+	}
 	upgradeRequest := isUpgradeRequest(r)
 	if upgradeRequest {
 		h.beginUpgradeRequest()

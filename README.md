@@ -164,6 +164,7 @@ Durations accept Go duration strings such as `"10s"` or integer seconds. Default
 | `proxy.tls_handshake_timeout` | duration | `10s` | Upstream TLS handshake timeout. |
 | `proxy.dial_timeout` | duration | `5s` | Upstream connection dial timeout. |
 | `proxy.request_timeout` | duration | `30s` | HTTP server read and write timeout setting; a client request context/deadline also bounds all upstream attempts and backoff. |
+| `proxy.request_timeout_budget` | duration | omitted | Optional single deadline covering all upstream attempts and retry backoff for one request. Absent or `0` leaves existing timeout behavior unchanged. |
 | `proxy.retry_max_attempts` | integer | `2` | Maximum total attempts for eligible requests, including the first selection. Retried requests must have no body or a `GetBody` replay function. |
 | `proxy.retry_backoff` | duration | `100ms` | Delay between retry attempts; waiting stops when the request context is cancelled. |
 | `proxy.circuit_failure_threshold` | integer | `5` | Consecutive transport failures or response failures before opening a backend circuit; opt-in tunnel errors use their own consecutive-error streak. |
@@ -178,6 +179,8 @@ Durations accept Go duration strings such as `"10s"` or integer seconds. Default
 | `shutdown.grace_period` | duration | `15s` | Grace period used during HTTP server shutdown. |
 
 See [examples/config.example.yaml](examples/config.example.yaml) and [examples/config.docker.yaml](examples/config.docker.yaml).
+
+`proxy.retry_max_attempts` means total attempts, including the initial attempt: `2` allows one retry, and `1` explicitly disables retries. `proxy.request_timeout_budget`, when present, creates one deadline for the complete request attempt chain; it is separate from `proxy.request_timeout` and `proxy.retry_backoff`.
 
 With the default empty `proxy.circuit_failure_statuses`, upstream 500, 502, and 503 responses contribute to the breaker-failure threshold but do not mark the backend unhealthy or trigger status-based retries. Listing a status opts that response into the retry rules described above. Transport errors mark the backend unhealthy and may be retried under the existing retry rules.
 
