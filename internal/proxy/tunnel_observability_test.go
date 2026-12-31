@@ -224,7 +224,7 @@ func TestTunnelCloseReasonsAndActiveGauges(t *testing.T) {
 			fixture := newTunnelTestFixture(t, cfg)
 			before := fixture.handler.MetricsText()
 			if !strings.Contains(before, "loadbear_active_tunnels 1") ||
-				!strings.Contains(before, fmt.Sprintf(`loadbear_backend_active_tunnels{backend="%s"} 1`, fixture.backend.URL)) {
+				!strings.Contains(before, `loadbear_backend_active_tunnels{backend="backend-1"} 1`) {
 				t.Fatalf("active tunnel gauges not incremented:\n%s", before)
 			}
 			test.close(t, fixture)
@@ -232,8 +232,8 @@ func TestTunnelCloseReasonsAndActiveGauges(t *testing.T) {
 			after := fixture.handler.MetricsText()
 			for _, line := range []string{
 				"loadbear_active_tunnels 0",
-				fmt.Sprintf(`loadbear_backend_active_tunnels{backend="%s"} 0`, fixture.backend.URL),
-				fmt.Sprintf(`loadbear_tunnel_closed_total{backend="%s",reason="%s"} 1`, fixture.backend.URL, test.reason),
+				`loadbear_backend_active_tunnels{backend="backend-1"} 0`,
+				fmt.Sprintf(`loadbear_tunnel_closed_total{backend="backend-1",reason="%s"} 1`, test.reason),
 			} {
 				if !strings.Contains(after, line) {
 					t.Errorf("metrics missing %q:\n%s", line, after)
@@ -402,8 +402,8 @@ func TestClientInitiatedWebSocketCloseDoesNotCountAsTunnelError(t *testing.T) {
 			got, b.GetCircuitState())
 	}
 	closeMetric := fmt.Sprintf(
-		`loadbear_tunnel_closed_total{backend="%s",reason="upstream_closed"} %d`,
-		b.URL, threshold+1,
+		`loadbear_tunnel_closed_total{backend="backend-1",reason="upstream_closed"} %d`,
+		threshold+1,
 	)
 	if !strings.Contains(handler.MetricsText(), closeMetric) {
 		t.Fatalf("clean close reason was not retained in metrics:\n%s", handler.MetricsText())

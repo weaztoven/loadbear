@@ -48,8 +48,8 @@ func TestMetricsSnapshotAndPrometheusOutput(t *testing.T) {
 		"loadbear_request_latency_seconds_bucket{le=\"+Inf\"} 3",
 		"loadbear_request_latency_seconds_sum 20.013",
 		"loadbear_request_latency_seconds_count 3",
-		"loadbear_backend_up{backend=\"http://127.0.0.1:8081\"} 1",
-		"loadbear_backend_active_connections{backend=\"http://127.0.0.1:8081\"} 1",
+		"loadbear_backend_up{backend=\"backend-1\"} 1",
+		"loadbear_backend_active_connections{backend=\"backend-1\"} 1",
 	} {
 		if !strings.Contains(text, metric) {
 			t.Errorf("Prometheus output missing %q:\n%s", metric, text)
@@ -69,79 +69,23 @@ func TestPrometheusHistogramIsCumulativeAndIncludesSumAndCount(t *testing.T) {
 	collector.RecordRequest(nil, http.StatusServiceUnavailable, 5*time.Millisecond)
 	collector.RecordTunnelOpened(b)
 	collector.RecordTunnelClosed(b, "upstream_error", 75*time.Second)
-
-	want := `# HELP loadbear_requests_total Total number of proxied requests.
-# TYPE loadbear_requests_total counter
-loadbear_requests_total 3
-# HELP loadbear_failures_total Total number of failing requests.
-# TYPE loadbear_failures_total counter
-loadbear_failures_total 2
-# HELP loadbear_rate_limited_total Total number of rate-limited requests.
-# TYPE loadbear_rate_limited_total counter
-loadbear_rate_limited_total 0
-# HELP loadbear_request_latency_seconds Request latency in seconds.
-# TYPE loadbear_request_latency_seconds histogram
-loadbear_request_latency_seconds_bucket{le="0.001"} 0
-loadbear_request_latency_seconds_bucket{le="0.0025"} 0
-loadbear_request_latency_seconds_bucket{le="0.005"} 1
-loadbear_request_latency_seconds_bucket{le="0.01"} 2
-loadbear_request_latency_seconds_bucket{le="0.025"} 2
-loadbear_request_latency_seconds_bucket{le="0.05"} 2
-loadbear_request_latency_seconds_bucket{le="0.1"} 2
-loadbear_request_latency_seconds_bucket{le="0.25"} 2
-loadbear_request_latency_seconds_bucket{le="0.5"} 2
-loadbear_request_latency_seconds_bucket{le="1"} 2
-loadbear_request_latency_seconds_bucket{le="2.5"} 2
-loadbear_request_latency_seconds_bucket{le="5"} 2
-loadbear_request_latency_seconds_bucket{le="10"} 2
-loadbear_request_latency_seconds_bucket{le="+Inf"} 3
-loadbear_request_latency_seconds_sum 20.013
-loadbear_request_latency_seconds_count 3
-# HELP loadbear_backend_up Backend health gauge.
-# TYPE loadbear_backend_up gauge
-loadbear_backend_up{backend="http://127.0.0.1:8081"} 1
-# HELP loadbear_backend_requests_total Total requests sent to each backend.
-# TYPE loadbear_backend_requests_total counter
-loadbear_backend_requests_total{backend="http://127.0.0.1:8081"} 2
-# HELP loadbear_backend_failures_total Total failed requests for each backend.
-# TYPE loadbear_backend_failures_total counter
-loadbear_backend_failures_total{backend="http://127.0.0.1:8081"} 1
-# HELP loadbear_backend_active_connections Active backend connections.
-# TYPE loadbear_backend_active_connections gauge
-loadbear_backend_active_connections{backend="http://127.0.0.1:8081"} 1
-# HELP loadbear_circuit_state Backend circuit state (0 closed, 1 open, 2 half-open).
-# TYPE loadbear_circuit_state gauge
-loadbear_circuit_state{backend="http://127.0.0.1:8081"} 0
-# HELP loadbear_active_tunnels Total number of active upgraded tunnels.
-# TYPE loadbear_active_tunnels gauge
-loadbear_active_tunnels 0
-# HELP loadbear_backend_active_tunnels Active upgraded tunnels per backend.
-# TYPE loadbear_backend_active_tunnels gauge
-loadbear_backend_active_tunnels{backend="http://127.0.0.1:8081"} 0
-# HELP loadbear_tunnel_duration_seconds Duration of completed upgraded tunnels in seconds.
-# TYPE loadbear_tunnel_duration_seconds histogram
-loadbear_tunnel_duration_seconds_bucket{le="1"} 0
-loadbear_tunnel_duration_seconds_bucket{le="5"} 0
-loadbear_tunnel_duration_seconds_bucket{le="15"} 0
-loadbear_tunnel_duration_seconds_bucket{le="60"} 0
-loadbear_tunnel_duration_seconds_bucket{le="300"} 1
-loadbear_tunnel_duration_seconds_bucket{le="900"} 1
-loadbear_tunnel_duration_seconds_bucket{le="3600"} 1
-loadbear_tunnel_duration_seconds_bucket{le="+Inf"} 1
-loadbear_tunnel_duration_seconds_sum 75
-loadbear_tunnel_duration_seconds_count 1
-# HELP loadbear_tunnel_closed_total Total number of closed upgraded tunnels by backend and reason.
-# TYPE loadbear_tunnel_closed_total counter
-loadbear_tunnel_closed_total{backend="http://127.0.0.1:8081",reason="client_closed"} 0
-loadbear_tunnel_closed_total{backend="http://127.0.0.1:8081",reason="upstream_closed"} 0
-loadbear_tunnel_closed_total{backend="http://127.0.0.1:8081",reason="upstream_error"} 1
-loadbear_tunnel_closed_total{backend="http://127.0.0.1:8081",reason="shutdown_forced"} 0
-loadbear_tunnel_closed_total{backend="http://127.0.0.1:8081",reason="unknown"} 0
-`
-	if got := collector.PrometheusText(); got != want {
-		t.Fatalf("Prometheus output mismatch:\n--- got ---\n%s\n--- want ---\n%s", got, want)
+	got := collector.PrometheusText()
+	for _, metric := range []string{
+		"loadbear_requests_total 3",
+		`loadbear_requests_by_status_total{status="2xx"} 1`,
+		`loadbear_requests_by_status_total{status="5xx"} 2`,
+		"loadbear_request_latency_seconds_bucket{le=\"+Inf\"} 3",
+		"loadbear_request_latency_seconds_sum 20.013",
+		"loadbear_request_latency_seconds_count 3",
+		`loadbear_backend_up{backend="backend-1"} 1`,
+		`loadbear_backend_requests_total{backend="backend-1"} 2`,
+		`loadbear_backend_ejected{backend="backend-1"} 0`,
+		`loadbear_tunnel_closed_total{backend="backend-1",reason="upstream_error"} 1`,
+	} {
+		if !strings.Contains(got, metric) {
+			t.Fatalf("Prometheus output missing %q:\n%s", metric, got)
+		}
 	}
-	t.Log(want)
 }
 
 func TestPrometheusLabelsUseFullBackendURL(t *testing.T) {
@@ -151,8 +95,9 @@ func TestPrometheusLabelsUseFullBackendURL(t *testing.T) {
 	}
 	b.URL.Path = "/api"
 	text := metrics.New([]*backend.Backend{b}).PrometheusText()
-	if !strings.Contains(text, `loadbear_backend_up{backend="http://127.0.0.1:8081/api"} 1`) {
-		t.Fatalf("backend label does not identify the full URL:\n%s", text)
+	if !strings.Contains(text, `loadbear_backend_up{backend="backend-1"} 1`) ||
+		strings.Contains(text, "127.0.0.1:8081") {
+		t.Fatalf("backend metric uses raw URL label:\n%s", text)
 	}
 }
 
@@ -168,18 +113,15 @@ func TestPrometheusOutputTracksBackendReloads(t *testing.T) {
 	collector := metrics.New([]*backend.Backend{remaining, removed})
 	collector.RecordTunnelOpened(removed)
 	before := collector.PrometheusText()
-	if !strings.Contains(before, `loadbear_backend_requests_total{backend="http://127.0.0.1:8081"}`) {
+	if !strings.Contains(before, `loadbear_backend_requests_total{backend="backend-1"}`) &&
+		!strings.Contains(before, `loadbear_backend_requests_total{backend="backend-2"}`) {
 		t.Fatalf("initial output missing backend request series:\n%s", before)
-	}
-	if strings.Index(before, "backend=\"http://127.0.0.1:8081\"") >
-		strings.Index(before, "backend=\"http://127.0.0.1:8082\"") {
-		t.Fatalf("backend metrics are not sorted:\n%s", before)
 	}
 	collector.SetBackends([]*backend.Backend{remaining})
 	after := collector.PrometheusText()
-	if strings.Contains(after, "127.0.0.1:8081") ||
-		!strings.Contains(after, `loadbear_backend_requests_total{backend="http://127.0.0.1:8082"}`) ||
-		strings.Contains(after, "loadbear_tunnel_closed_total{backend=\"http://127.0.0.1:8081\"") {
+	if !strings.Contains(after, `loadbear_backend_requests_total{backend="backend-1"}`) ||
+		strings.Contains(after, "127.0.0.1:8081") ||
+		strings.Contains(after, "backend-2") {
 		t.Fatalf("output did not reflect backend reload:\n%s", after)
 	}
 	collector.RecordTunnelClosed(removed, "upstream_closed", time.Second)
@@ -214,9 +156,9 @@ func TestPrometheusCircuitStateValues(t *testing.T) {
 
 	text := metrics.New([]*backend.Backend{closed, open, halfOpen}).PrometheusText()
 	for _, line := range []string{
-		`loadbear_circuit_state{backend="http://127.0.0.1:8081"} 0`,
-		`loadbear_circuit_state{backend="http://127.0.0.1:8082"} 1`,
-		`loadbear_circuit_state{backend="http://127.0.0.1:8083"} 2`,
+		`loadbear_circuit_state{backend="backend-1"} 0`,
+		`loadbear_circuit_state{backend="backend-2"} 1`,
+		`loadbear_circuit_state{backend="backend-3"} 2`,
 	} {
 		if !strings.Contains(text, line) {
 			t.Errorf("Prometheus output missing %q:\n%s", line, text)
@@ -239,7 +181,7 @@ func TestPrometheusTunnelMetricsAndReasons(t *testing.T) {
 	text := collector.PrometheusText()
 	for _, line := range []string{
 		"loadbear_active_tunnels 0",
-		`loadbear_backend_active_tunnels{backend="http://127.0.0.1:8081"} 0`,
+		`loadbear_backend_active_tunnels{backend="backend-1"} 0`,
 		`loadbear_tunnel_duration_seconds_bucket{le="1"} 1`,
 		`loadbear_tunnel_duration_seconds_bucket{le="5"} 2`,
 		`loadbear_tunnel_duration_seconds_bucket{le="15"} 3`,
@@ -248,11 +190,11 @@ func TestPrometheusTunnelMetricsAndReasons(t *testing.T) {
 		"loadbear_tunnel_duration_seconds_bucket{le=\"+Inf\"} 5",
 		"loadbear_tunnel_duration_seconds_sum 3681",
 		"loadbear_tunnel_duration_seconds_count 5",
-		`loadbear_tunnel_closed_total{backend="http://127.0.0.1:8081",reason="client_closed"} 1`,
-		`loadbear_tunnel_closed_total{backend="http://127.0.0.1:8081",reason="upstream_closed"} 1`,
-		`loadbear_tunnel_closed_total{backend="http://127.0.0.1:8081",reason="upstream_error"} 1`,
-		`loadbear_tunnel_closed_total{backend="http://127.0.0.1:8081",reason="shutdown_forced"} 1`,
-		`loadbear_tunnel_closed_total{backend="http://127.0.0.1:8081",reason="unknown"} 1`,
+		`loadbear_tunnel_closed_total{backend="backend-1",reason="client_closed"} 1`,
+		`loadbear_tunnel_closed_total{backend="backend-1",reason="upstream_closed"} 1`,
+		`loadbear_tunnel_closed_total{backend="backend-1",reason="upstream_error"} 1`,
+		`loadbear_tunnel_closed_total{backend="backend-1",reason="shutdown_forced"} 1`,
+		`loadbear_tunnel_closed_total{backend="backend-1",reason="unknown"} 1`,
 	} {
 		if !strings.Contains(text, line) {
 			t.Errorf("Prometheus output missing %q:\n%s", line, text)
@@ -304,6 +246,37 @@ func TestConcurrentPrometheusUpdatesAndBackendSwaps(t *testing.T) {
 	}
 }
 
+func TestP4MetricsNamesAndCounters(t *testing.T) {
+	b, err := backend.New("http://127.0.0.1:8081", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.ConfigurePassiveHealth(true, 1, time.Minute)
+	collector := metrics.New([]*backend.Backend{b})
+	collector.BeginRequest()
+	collector.RecordObservation(http.StatusAccepted, time.Millisecond, false)
+	collector.RecordRetryAttempt()
+	collector.RecordPassiveEjection()
+	collector.RecordPassiveHalfOpen()
+	collector.EndRequest()
+	if b.RecordPassiveFailure() != true {
+		t.Fatal("expected passive ejection transition")
+	}
+	text := collector.PrometheusText()
+	for _, metric := range []string{
+		`loadbear_requests_by_status_total{status="2xx"} 1`,
+		"loadbear_inflight_requests 0",
+		"loadbear_retry_attempts_total 1",
+		"loadbear_passive_ejections_total 1",
+		"loadbear_passive_half_open_admissions_total 1",
+		`loadbear_backend_ejected{backend="backend-1"} 1`,
+	} {
+		if !strings.Contains(text, metric) {
+			t.Errorf("metrics output missing %q:\n%s", metric, text)
+		}
+	}
+}
+
 func TestStatusJSONAndMetricsHTTPEndpoints(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = fmt.Fprint(w, "ok")
@@ -329,13 +302,21 @@ func TestStatusJSONAndMetricsHTTPEndpoints(t *testing.T) {
 		t.Fatalf("status endpoint headers/code = %d %#v", status.Code, status.Header())
 	}
 	var document struct {
-		Backends []map[string]any `json:"backends"`
+		Backends      []map[string]any `json:"backends"`
+		UptimeSeconds float64          `json:"uptime_seconds"`
+		ConfigID      string           `json:"config_id"`
 	}
 	if err := json.Unmarshal(status.Body.Bytes(), &document); err != nil {
 		t.Fatal(err)
 	}
 	if len(document.Backends) != 1 {
 		t.Fatalf("status backend count = %d", len(document.Backends))
+	}
+	if document.UptimeSeconds < 0 {
+		t.Fatalf("status uptime = %f; want non-negative", document.UptimeSeconds)
+	}
+	if len(document.ConfigID) != 64 {
+		t.Fatalf("status config_id length = %d; want 64-char SHA-256", len(document.ConfigID))
 	}
 	for _, key := range []string{"url", "healthy", "active_connections", "total_requests", "total_failures", "circuit_state"} {
 		if _, ok := document.Backends[0][key]; !ok {

@@ -46,8 +46,13 @@ type Metrics struct {
 	mu                 sync.Mutex
 	Backends           []*backend.Backend
 	requestCount       uint64
+	requestStatus      map[string]uint64
 	failureCount       uint64
 	rateLimitedCount   uint64
+	activeRequests     int64
+	retryAttempts      uint64
+	passiveEjections   uint64
+	passiveHalfOpen    uint64
 	latencyBuckets     []float64
 	latencyBucketCount []uint64
 	latencySum         float64
@@ -64,6 +69,7 @@ func New(backends []*backend.Backend) *Metrics {
 	buckets := []float64{0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
 	return &Metrics{
 		Backends:           append([]*backend.Backend(nil), backends...),
+		requestStatus:      make(map[string]uint64),
 		latencyBuckets:     buckets,
 		latencyBucketCount: make([]uint64, len(buckets)),
 		backendTunnels:     make(map[*backend.Backend]int64),
@@ -103,10 +109,44 @@ func (m *Metrics) RecordObservation(status int, latency time.Duration, failed bo
 	m.recordRequest(nil, status, latency, failed, false)
 }
 
+func (m *Metrics) BeginRequest() {
+	m.mu.Lock()
+	m.activeRequests++
+	m.mu.Unlock()
+}
+
+func (m *Metrics) EndRequest() {
+	m.mu.Lock()
+	if m.activeRequests > 0 {
+		m.activeRequests--
+	}
+	m.mu.Unlock()
+}
+
+func (m *Metrics) RecordRetryAttempt() {
+	m.mu.Lock()
+	m.retryAttempts++
+	m.mu.Unlock()
+}
+
+func (m *Metrics) RecordPassiveEjection() {
+	m.mu.Lock()
+	m.passiveEjections++
+	m.mu.Unlock()
+}
+
+func (m *Metrics) RecordPassiveHalfOpen() {
+	m.mu.Lock()
+	m.passiveHalfOpen++
+	m.mu.Unlock()
+}
+
 func (m *Metrics) recordRequest(b *backend.Backend, status int, latency time.Duration, failed, recordBackendFailure bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.requestCount++
+	statusClass := statusClass(status)
+	m.requestStatus[statusClass]++
 	if failed || status >= 500 {
 		m.failureCount++
 	}
@@ -220,11 +260,36 @@ func (m *Metrics) PrometheusText() string {
 		}
 		return backends[i].URL.String() < backends[j].URL.String()
 	})
+	backendLabels := make(map[*backend.Backend]string)
+	backendIndex := 0
+	for _, backendItem := range backends {
+		if backendItem != nil {
+			backendIndex++
+			backendLabels[backendItem] = fmt.Sprintf("backend-%d", backendIndex)
+		}
+	}
 
 	var b strings.Builder
 	b.WriteString("# HELP loadbear_requests_total Total number of proxied requests.\n")
 	b.WriteString("# TYPE loadbear_requests_total counter\n")
 	fmt.Fprintf(&b, "loadbear_requests_total %d\n", m.requestCount)
+	b.WriteString("# HELP loadbear_requests_by_status_total Total number of proxied requests by bounded HTTP status class.\n")
+	b.WriteString("# TYPE loadbear_requests_by_status_total counter\n")
+	for _, statusClass := range []string{"1xx", "2xx", "3xx", "4xx", "5xx", "other"} {
+		fmt.Fprintf(&b, "loadbear_requests_by_status_total{status=\"%s\"} %d\n", statusClass, m.requestStatus[statusClass])
+	}
+	b.WriteString("# HELP loadbear_inflight_requests Current number of proxied requests.\n")
+	b.WriteString("# TYPE loadbear_inflight_requests gauge\n")
+	fmt.Fprintf(&b, "loadbear_inflight_requests %d\n", m.activeRequests)
+	b.WriteString("# HELP loadbear_retry_attempts_total Total number of upstream retry attempts.\n")
+	b.WriteString("# TYPE loadbear_retry_attempts_total counter\n")
+	fmt.Fprintf(&b, "loadbear_retry_attempts_total %d\n", m.retryAttempts)
+	b.WriteString("# HELP loadbear_passive_ejections_total Total number of passive backend ejections.\n")
+	b.WriteString("# TYPE loadbear_passive_ejections_total counter\n")
+	fmt.Fprintf(&b, "loadbear_passive_ejections_total %d\n", m.passiveEjections)
+	b.WriteString("# HELP loadbear_passive_half_open_admissions_total Total number of passive half-open re-admissions.\n")
+	b.WriteString("# TYPE loadbear_passive_half_open_admissions_total counter\n")
+	fmt.Fprintf(&b, "loadbear_passive_half_open_admissions_total %d\n", m.passiveHalfOpen)
 	b.WriteString("# HELP loadbear_failures_total Total number of failing requests.\n")
 	b.WriteString("# TYPE loadbear_failures_total counter\n")
 	fmt.Fprintf(&b, "loadbear_failures_total %d\n", m.failureCount)
@@ -251,7 +316,19 @@ func (m *Metrics) PrometheusText() string {
 		if backendItem.IsHealthy() {
 			value = 1
 		}
-		fmt.Fprintf(&b, "loadbear_backend_up{backend=\"%s\"} %d\n", escapeLabel(backendItem.URL.String()), value)
+		fmt.Fprintf(&b, "loadbear_backend_up{backend=\"%s\"} %d\n", backendLabels[backendItem], value)
+	}
+	b.WriteString("# HELP loadbear_backend_ejected Passive backend ejection gauge.\n")
+	b.WriteString("# TYPE loadbear_backend_ejected gauge\n")
+	for _, backendItem := range backends {
+		if backendItem == nil {
+			continue
+		}
+		value := 0
+		if backendItem.IsPassiveEjected() {
+			value = 1
+		}
+		fmt.Fprintf(&b, "loadbear_backend_ejected{backend=\"%s\"} %d\n", backendLabels[backendItem], value)
 	}
 	b.WriteString("# HELP loadbear_backend_requests_total Total requests sent to each backend.\n")
 	b.WriteString("# TYPE loadbear_backend_requests_total counter\n")
@@ -260,7 +337,7 @@ func (m *Metrics) PrometheusText() string {
 			continue
 		}
 		fmt.Fprintf(&b, "loadbear_backend_requests_total{backend=\"%s\"} %d\n",
-			escapeLabel(backendItem.URL.String()), backendItem.TotalRequests.Load())
+			backendLabels[backendItem], backendItem.TotalRequests.Load())
 	}
 	b.WriteString("# HELP loadbear_backend_failures_total Total failed requests for each backend.\n")
 	b.WriteString("# TYPE loadbear_backend_failures_total counter\n")
@@ -269,7 +346,7 @@ func (m *Metrics) PrometheusText() string {
 			continue
 		}
 		fmt.Fprintf(&b, "loadbear_backend_failures_total{backend=\"%s\"} %d\n",
-			escapeLabel(backendItem.URL.String()), backendItem.TotalFailures.Load())
+			backendLabels[backendItem], backendItem.TotalFailures.Load())
 	}
 	b.WriteString("# HELP loadbear_backend_active_connections Active backend connections.\n")
 	b.WriteString("# TYPE loadbear_backend_active_connections gauge\n")
@@ -278,7 +355,7 @@ func (m *Metrics) PrometheusText() string {
 			continue
 		}
 		fmt.Fprintf(&b, "loadbear_backend_active_connections{backend=\"%s\"} %d\n",
-			escapeLabel(backendItem.URL.String()), backendItem.ActiveConnections.Load())
+			backendLabels[backendItem], backendItem.ActiveConnections.Load())
 	}
 	b.WriteString("# HELP loadbear_circuit_state Backend circuit state (0 closed, 1 open, 2 half-open).\n")
 	b.WriteString("# TYPE loadbear_circuit_state gauge\n")
@@ -287,7 +364,7 @@ func (m *Metrics) PrometheusText() string {
 			continue
 		}
 		fmt.Fprintf(&b, "loadbear_circuit_state{backend=\"%s\"} %d\n",
-			escapeLabel(backendItem.URL.String()), circuitStateValue(backendItem.GetCircuitState()))
+			backendLabels[backendItem], circuitStateValue(backendItem.GetCircuitState()))
 	}
 	b.WriteString("# HELP loadbear_active_tunnels Total number of active upgraded tunnels.\n")
 	b.WriteString("# TYPE loadbear_active_tunnels gauge\n")
@@ -299,7 +376,7 @@ func (m *Metrics) PrometheusText() string {
 			continue
 		}
 		fmt.Fprintf(&b, "loadbear_backend_active_tunnels{backend=\"%s\"} %d\n",
-			escapeLabel(backendItem.URL.String()), m.backendTunnels[backendItem])
+			backendLabels[backendItem], m.backendTunnels[backendItem])
 	}
 	b.WriteString("# HELP loadbear_tunnel_duration_seconds Duration of completed upgraded tunnels in seconds.\n")
 	b.WriteString("# TYPE loadbear_tunnel_duration_seconds histogram\n")
@@ -316,10 +393,9 @@ func (m *Metrics) PrometheusText() string {
 		if backendItem == nil {
 			continue
 		}
-		label := backendItem.URL.String()
 		for _, reason := range tunnelCloseReasons {
 			fmt.Fprintf(&b, "loadbear_tunnel_closed_total{backend=\"%s\",reason=\"%s\"} %d\n",
-				escapeLabel(label), reason, m.tunnelClosed[tunnelClosedKey{backend: backendItem, reason: reason}])
+				backendLabels[backendItem], reason, m.tunnelClosed[tunnelClosedKey{backend: backendItem, reason: reason}])
 		}
 	}
 	return b.String()
@@ -337,5 +413,22 @@ func circuitStateValue(state backend.CircuitState) int {
 		return 2
 	default:
 		return 0
+	}
+}
+
+func statusClass(status int) string {
+	switch {
+	case status >= 100 && status < 200:
+		return "1xx"
+	case status >= 200 && status < 300:
+		return "2xx"
+	case status >= 300 && status < 400:
+		return "3xx"
+	case status >= 400 && status < 500:
+		return "4xx"
+	case status >= 500 && status < 600:
+		return "5xx"
+	default:
+		return "other"
 	}
 }

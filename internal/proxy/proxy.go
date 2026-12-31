@@ -30,6 +30,8 @@ var errResponseRetryHandled = errors.New("configured failure response retry hand
 type Handler struct {
 	mu                   sync.RWMutex
 	config               *config.Config
+	startedAt            time.Time
+	configID             string
 	logger               *slog.Logger
 	backends             []*backend.Backend
 	strategy             balancer.Strategy
@@ -38,6 +40,7 @@ type Handler struct {
 	metrics              *metrics.Metrics
 	rateLimiter          *ratelimit.RateLimiter
 	requestTimeoutBudget time.Duration
+	passiveHealthEnabled bool
 
 	tunnelMu        sync.Mutex
 	tunnels         map[net.Conn]*tunnelLifecycle
@@ -199,6 +202,8 @@ func NewHandler(cfg *config.Config, logger *slog.Logger, strategy balancer.Strat
 	}
 	handler := &Handler{
 		config:               cfg,
+		startedAt:            time.Now(),
+		configID:             cfg.Identifier(),
 		logger:               logger,
 		backends:             backends,
 		strategy:             strategy,
@@ -207,6 +212,7 @@ func NewHandler(cfg *config.Config, logger *slog.Logger, strategy balancer.Strat
 		metrics:              metricsCollector,
 		rateLimiter:          ratelimit.New(cfg.RateLimit.Rate, cfg.RateLimit.Burst, cfg.RateLimit.Window.Duration()),
 		requestTimeoutBudget: cfg.Proxy.RequestTimeoutBudget.Duration(),
+		passiveHealthEnabled: cfg.PassiveHealth.Enabled,
 		tunnels:              make(map[net.Conn]*tunnelLifecycle),
 		tunnelChanged:        make(chan struct{}, 1),
 	}
@@ -370,10 +376,34 @@ func (h *Handler) ConfigureRequestTimeoutBudget(budget time.Duration) {
 	h.requestTimeoutBudget = budget
 }
 
+func (h *Handler) ConfigureConfig(cfg *config.Config) {
+	if cfg == nil {
+		return
+	}
+	h.mu.Lock()
+	h.configID = cfg.Identifier()
+	h.requestTimeoutBudget = cfg.Proxy.RequestTimeoutBudget.Duration()
+	h.passiveHealthEnabled = cfg.PassiveHealth.Enabled
+	h.mu.Unlock()
+	for _, b := range h.currentBackends() {
+		if b != nil {
+			b.ConfigurePassiveHealth(cfg.PassiveHealth.Enabled,
+				cfg.PassiveHealth.FailureThreshold,
+				cfg.PassiveHealth.EjectionCooldown.Duration())
+		}
+	}
+}
+
 func (h *Handler) requestTimeoutBudgetValue() time.Duration {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return h.requestTimeoutBudget
+}
+
+func (h *Handler) passiveHealthEnabledValue() bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.passiveHealthEnabled
 }
 
 func (h *Handler) currentBackends() []*backend.Backend {
@@ -384,6 +414,10 @@ func (h *Handler) currentBackends() []*backend.Backend {
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
+	if h.metrics != nil {
+		h.metrics.BeginRequest()
+		defer h.metrics.EndRequest()
+	}
 	if budget := h.requestTimeoutBudgetValue(); budget > 0 {
 		ctx, cancel := context.WithTimeout(r.Context(), budget)
 		defer cancel()
@@ -433,6 +467,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !allowed {
 			if h.metrics != nil {
 				h.metrics.RecordRateLimited()
+				h.metrics.RecordObservation(http.StatusTooManyRequests, time.Since(start), true)
 			}
 			w.Header().Set("Retry-After", fmt.Sprintf("%d", retryAfter))
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -446,6 +481,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	selectionRequest.RemoteAddr = clientIP
 	selected, probe := h.selectBackend(selectionRequest)
 	if selected == nil {
+		if h.metrics != nil {
+			h.metrics.RecordObservation(http.StatusServiceUnavailable, time.Since(start), true)
+		}
 		h.writePlainText(w, http.StatusServiceUnavailable, "no healthy backend available")
 		return
 	}
@@ -488,9 +526,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if isPassiveDialOrTimeoutError(err) {
-				current.RecordPassiveFailure()
+				if current.RecordPassiveFailure() && h.metrics != nil {
+					h.metrics.RecordPassiveEjection()
+				}
 			}
-			if !h.config.PassiveHealth.Enabled {
+			if !h.passiveHealthEnabledValue() {
 				current.SetHealthy(false)
 			}
 			current.RecordFailure()
@@ -519,6 +559,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 						err = contextErr
 					} else {
 						retryProbeTransferred = true
+						if h.metrics != nil {
+							h.metrics.RecordRetryAttempt()
+						}
 						serveAttempt(next, attempt+1, retryRequest, nextIsProbe)
 						return
 					}
@@ -550,7 +593,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			configuredFailure := h.isCircuitFailureStatus(resp.StatusCode)
 			failureStatus := resp.StatusCode >= http.StatusInternalServerError || configuredFailure
 			if failureStatus {
-				current.RecordPassiveFailure()
+				if current.RecordPassiveFailure() && h.metrics != nil {
+					h.metrics.RecordPassiveEjection()
+				}
 				if configuredFailure && !isUpgradeRequest(r) && retryableMethod(r.Method) &&
 					requestBodyReplayable(r) && !response.wroteHeader() &&
 					attempt < h.config.Proxy.RetryMaxAttempts {
@@ -574,6 +619,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 						if replayErr == nil {
 							current.RecordFailure()
 							retryProbeTransferred = true
+							if h.metrics != nil {
+								h.metrics.RecordRetryAttempt()
+							}
 							serveAttempt(next, attempt+1, retryRequest, nextIsProbe)
 							return errResponseRetryHandled
 						}
@@ -608,7 +656,11 @@ func (h *Handler) selectBackend(req *http.Request) (*backend.Backend, bool) {
 	backends := h.backends
 	strategy := h.strategy
 	if strategy, ok := strategy.(balancer.ProbeStrategy); ok {
-		return strategy.SelectWithProbe(backends, req)
+		selected, probe := strategy.SelectWithProbe(backends, req)
+		if probe && selected != nil && selected.IsPassiveEjected() && h.metrics != nil {
+			h.metrics.RecordPassiveHalfOpen()
+		}
+		return selected, probe
 	}
 	return strategy.Select(backends, req), false
 }
@@ -623,7 +675,11 @@ func (h *Handler) selectBackendExcluding(req *http.Request, excluded *backend.Ba
 		}
 	}
 	if strategy, ok := h.strategy.(balancer.ProbeStrategy); ok {
-		return strategy.SelectWithProbe(backends, req)
+		selected, probe := strategy.SelectWithProbe(backends, req)
+		if probe && selected != nil && selected.IsPassiveEjected() && h.metrics != nil {
+			h.metrics.RecordPassiveHalfOpen()
+		}
+		return selected, probe
 	}
 	return h.strategy.Select(backends, req), false
 }
@@ -776,7 +832,15 @@ func (h *Handler) Status() []map[string]any {
 func (h *Handler) JSONStatus(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(map[string]any{"backends": h.Status()})
+	h.mu.RLock()
+	uptimeSeconds := time.Since(h.startedAt).Seconds()
+	configID := h.configID
+	h.mu.RUnlock()
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"backends":       h.Status(),
+		"uptime_seconds": uptimeSeconds,
+		"config_id":      configID,
+	})
 }
 
 func (h *Handler) writePlainText(w http.ResponseWriter, status int, message string) {

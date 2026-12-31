@@ -1,11 +1,14 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/url"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +16,59 @@ import (
 	"github.com/weaztoven/loadbear/internal/balancer"
 	"gopkg.in/yaml.v3"
 )
+
+func (c *Config) Identifier() string {
+	type normalizedBackend struct {
+		URL    string `json:"url"`
+		Weight int    `json:"weight"`
+	}
+	type normalizedConfig struct {
+		Listen        string              `json:"listen"`
+		AdminListen   string              `json:"admin_listen"`
+		AdminPprof    bool                `json:"admin_pprof"`
+		LogLevel      string              `json:"log_level"`
+		LogFormat     string              `json:"log_format"`
+		Strategy      string              `json:"strategy"`
+		Backends      []normalizedBackend `json:"backends"`
+		Health        HealthConfig        `json:"health"`
+		PassiveHealth PassiveHealthConfig `json:"passive_health"`
+		Proxy         ProxyConfig         `json:"proxy"`
+		RateLimit     RateLimitConfig     `json:"rate_limit"`
+		Shutdown      ShutdownConfig      `json:"shutdown"`
+	}
+	backends := make([]normalizedBackend, 0, len(c.Backends))
+	for _, item := range c.Backends {
+		backends = append(backends, normalizedBackend{URL: strings.TrimSpace(item.URL), Weight: item.Weight})
+	}
+	sort.Slice(backends, func(i, j int) bool {
+		if backends[i].URL == backends[j].URL {
+			return backends[i].Weight < backends[j].Weight
+		}
+		return backends[i].URL < backends[j].URL
+	})
+	trusted := append([]string(nil), c.RateLimit.TrustedProxies...)
+	sort.Strings(trusted)
+	rateLimit := c.RateLimit
+	rateLimit.TrustedProxies = trusted
+	statuses := append([]int(nil), c.Proxy.CircuitFailureStatuses...)
+	sort.Ints(statuses)
+	proxy := c.Proxy
+	proxy.CircuitFailureStatuses = statuses
+	normalized := normalizedConfig{
+		Listen: strings.TrimSpace(c.Listen), AdminListen: strings.TrimSpace(c.AdminListen),
+		AdminPprof: c.Admin.Pprof, LogLevel: strings.ToLower(strings.TrimSpace(c.LogLevel)),
+		LogFormat: strings.ToLower(strings.TrimSpace(c.LogFormat)),
+		Strategy:  strings.ToLower(strings.TrimSpace(c.Strategy)), Backends: backends,
+		Health: c.Health, PassiveHealth: c.PassiveHealth, Proxy: proxy,
+		RateLimit: rateLimit, Shutdown: c.Shutdown,
+	}
+	data, err := json.Marshal(normalized)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(data)
+	return fmt.Sprintf("%x", sum[:])
+}
 
 const (
 	DefaultListen      = ":8080"

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Added optional `proxy.request_timeout_budget` for one deadline covering all upstream attempts and retry backoff.
+- Added `/status` uptime and normalized-config SHA-256 identifier fields.
+- Added bounded status-class, in-flight, retry, passive ejection, half-open, and ejected-backend metrics.
 
 ### Changed
 - Documented that `proxy.retry_max_attempts` is a total-attempt limit (initial attempt plus retries); `1` disables retries.

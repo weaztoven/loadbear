@@ -232,6 +232,8 @@ The `/status` endpoint exposes backend URLs and topology. Keep the admin listene
 
 ```json
 {
+  "uptime_seconds": 12.5,
+  "config_id": "sha256-normalized-config-identifier",
   "backends": [
     {
       "url": "http://127.0.0.1:8081",
@@ -247,7 +249,20 @@ The `/status` endpoint exposes backend URLs and topology. Keep the admin listene
 }
 ```
 
+`uptime_seconds` is process uptime in seconds. `config_id` is a 64-character SHA-256 identifier derived from normalized effective configuration; it excludes raw configuration content and is safe to expose as an identifier. Reloads that preserve normalized configuration keep the same identifier.
+
 `GET /metrics` returns Prometheus text with cumulative request- and tunnel-duration buckets, `_sum`/`_count`, per-backend request/failure counters, active connection/tunnel and circuit-state gauges, a rate-limited counter, and per-backend tunnel-close counters. Per-backend request and failure counters include upstream attempts; global request and latency series describe the final proxied request result, while rate-limited requests have their own counter. Emitted tunnel close reasons are `client_closed`, `upstream_closed`, `upstream_error`, `shutdown_forced`, and `unknown`. `shutdown_forced` is explicit; `client_closed`, `upstream_closed`, and `upstream_error` are best-effort classifications based on observed TCP EOFs or upstream I/O errors. Client-side I/O errors and ambiguous outcomes are `unknown`. Backend label values are escaped, and backend series are sorted for stable output.
+
+Metric families also include:
+
+- `loadbear_requests_by_status_total{status="1xx|2xx|3xx|4xx|5xx|other"}`
+- `loadbear_inflight_requests`
+- `loadbear_retry_attempts_total`
+- `loadbear_passive_ejections_total`
+- `loadbear_passive_half_open_admissions_total`
+- `loadbear_backend_ejected{backend="backend-N"}`
+
+Backend labels are bounded synthetic IDs (`backend-1`, `backend-2`, ...) derived from the configured set, never raw URLs or client addresses.
 
 Go profiling is disabled by default. Set `admin.pprof: true` to enable `GET /debug/pprof/` and its standard profile handlers on the admin listener. These endpoints expose runtime internals and can consume resources while collecting profiles; keep `admin_listen` private or loopback-bound and never expose the pprof routes publicly.
 
@@ -283,25 +298,25 @@ loadbear_request_latency_seconds_sum 20.013
 loadbear_request_latency_seconds_count 3
 # HELP loadbear_backend_up Backend health gauge.
 # TYPE loadbear_backend_up gauge
-loadbear_backend_up{backend="http://127.0.0.1:8081"} 1
+loadbear_backend_up{backend="backend-1"} 1
 # HELP loadbear_backend_requests_total Total requests sent to each backend.
 # TYPE loadbear_backend_requests_total counter
-loadbear_backend_requests_total{backend="http://127.0.0.1:8081"} 2
+loadbear_backend_requests_total{backend="backend-1"} 2
 # HELP loadbear_backend_failures_total Total failed requests for each backend.
 # TYPE loadbear_backend_failures_total counter
-loadbear_backend_failures_total{backend="http://127.0.0.1:8081"} 1
+loadbear_backend_failures_total{backend="backend-1"} 1
 # HELP loadbear_backend_active_connections Active backend connections.
 # TYPE loadbear_backend_active_connections gauge
-loadbear_backend_active_connections{backend="http://127.0.0.1:8081"} 1
+loadbear_backend_active_connections{backend="backend-1"} 1
 # HELP loadbear_circuit_state Backend circuit state (0 closed, 1 open, 2 half-open).
 # TYPE loadbear_circuit_state gauge
-loadbear_circuit_state{backend="http://127.0.0.1:8081"} 0
+loadbear_circuit_state{backend="backend-1"} 0
 # HELP loadbear_active_tunnels Total number of active upgraded tunnels.
 # TYPE loadbear_active_tunnels gauge
 loadbear_active_tunnels 0
 # HELP loadbear_backend_active_tunnels Active upgraded tunnels per backend.
 # TYPE loadbear_backend_active_tunnels gauge
-loadbear_backend_active_tunnels{backend="http://127.0.0.1:8081"} 0
+loadbear_backend_active_tunnels{backend="backend-1"} 0
 # HELP loadbear_tunnel_duration_seconds Duration of completed upgraded tunnels in seconds.
 # TYPE loadbear_tunnel_duration_seconds histogram
 loadbear_tunnel_duration_seconds_bucket{le="1"} 0
@@ -316,11 +331,11 @@ loadbear_tunnel_duration_seconds_sum 75
 loadbear_tunnel_duration_seconds_count 1
 # HELP loadbear_tunnel_closed_total Total number of closed upgraded tunnels by backend and reason.
 # TYPE loadbear_tunnel_closed_total counter
-loadbear_tunnel_closed_total{backend="http://127.0.0.1:8081",reason="client_closed"} 0
-loadbear_tunnel_closed_total{backend="http://127.0.0.1:8081",reason="upstream_closed"} 0
-loadbear_tunnel_closed_total{backend="http://127.0.0.1:8081",reason="upstream_error"} 1
-loadbear_tunnel_closed_total{backend="http://127.0.0.1:8081",reason="shutdown_forced"} 0
-loadbear_tunnel_closed_total{backend="http://127.0.0.1:8081",reason="unknown"} 0
+loadbear_tunnel_closed_total{backend="backend-1",reason="client_closed"} 0
+loadbear_tunnel_closed_total{backend="backend-1",reason="upstream_closed"} 0
+loadbear_tunnel_closed_total{backend="backend-1",reason="upstream_error"} 1
+loadbear_tunnel_closed_total{backend="backend-1",reason="shutdown_forced"} 0
+loadbear_tunnel_closed_total{backend="backend-1",reason="unknown"} 0
 ```
 
 For example, query them at `http://localhost:9090/status` and `http://localhost:9090/metrics`.

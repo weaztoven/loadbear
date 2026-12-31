@@ -26,11 +26,11 @@ func TestTunnelMetricBackendLabelIsEscaped(t *testing.T) {
 	collector.RecordTunnelOpened(b)
 	collector.RecordTunnelClosed(b, TunnelReasonUpstreamError, 2*time.Second)
 	text := collector.PrometheusText()
-	want := `loadbear_backend_active_tunnels{backend="` + escapeLabel(b.URL.String()) + `"} 0`
+	want := `loadbear_backend_active_tunnels{backend="backend-1"} 0`
 	if !strings.Contains(text, want) {
 		t.Fatalf("escaped backend label missing %q:\n%s", want, text)
 	}
-	want = `loadbear_tunnel_closed_total{backend="` + escapeLabel(b.URL.String()) + `",reason="upstream_error"} 1`
+	want = `loadbear_tunnel_closed_total{backend="backend-1",reason="upstream_error"} 1`
 	if !strings.Contains(text, want) {
 		t.Fatalf("escaped tunnel label missing %q:\n%s", want, text)
 	}

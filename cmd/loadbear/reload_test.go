@@ -170,8 +170,9 @@ func TestReloadAddsRemovesAndPreservesUnchangedBackendState(t *testing.T) {
 	}
 	metricText := handler.MetricsText()
 	if len(handler.Status()) != 2 ||
-		!strings.Contains(metricText, `backend="`+servers[2].URL+`"`) ||
-		strings.Contains(metricText, `backend="`+servers[1].URL+`"`) {
+		!strings.Contains(metricText, `loadbear_backend_requests_total{backend="backend-1"}`) ||
+		!strings.Contains(metricText, `loadbear_backend_requests_total{backend="backend-2"}`) ||
+		strings.Contains(metricText, servers[1].URL) {
 		t.Fatal("status and metrics did not reflect the reloaded backend set")
 	}
 

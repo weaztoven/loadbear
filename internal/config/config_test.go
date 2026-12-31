@@ -206,6 +206,27 @@ func TestAdminPprofMustBeBoolean(t *testing.T) {
 	}
 }
 
+func TestConfigIdentifierNormalizesOrdering(t *testing.T) {
+	cfg := validConfig()
+	cfg.Backends = []BackendConfig{
+		{URL: "http://127.0.0.1:8082", Weight: 1},
+		{URL: "http://127.0.0.1:8081", Weight: 2},
+	}
+	cfg.RateLimit.TrustedProxies = []string{"192.0.2.0/24", "127.0.0.1"}
+	cfg.Proxy.CircuitFailureStatuses = []int{429, 503}
+	first := cfg.Identifier()
+	cfg.Backends[0], cfg.Backends[1] = cfg.Backends[1], cfg.Backends[0]
+	cfg.RateLimit.TrustedProxies[0], cfg.RateLimit.TrustedProxies[1] = cfg.RateLimit.TrustedProxies[1], cfg.RateLimit.TrustedProxies[0]
+	cfg.Proxy.CircuitFailureStatuses[0], cfg.Proxy.CircuitFailureStatuses[1] = cfg.Proxy.CircuitFailureStatuses[1], cfg.Proxy.CircuitFailureStatuses[0]
+	second := cfg.Identifier()
+	if first != second {
+		t.Fatalf("normalized config identifiers differ: %q != %q", first, second)
+	}
+	if len(first) != 64 {
+		t.Fatalf("config identifier length = %d; want 64", len(first))
+	}
+}
+
 func TestLoadDefaultsAndEnvironmentOverrides(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	data := []byte("backends:\n  - url: http://127.0.0.1:8081\n    weight: 1\nrate_limit:\n  trusted_proxies: [127.0.0.1, 192.0.2.0/24]\n")

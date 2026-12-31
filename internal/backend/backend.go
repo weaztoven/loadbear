@@ -119,21 +119,29 @@ func (b *Backend) ConfigurePassiveHealth(enabled bool, failureThreshold int, eje
 	}
 }
 
-func (b *Backend) RecordPassiveFailure() {
+func (b *Backend) RecordPassiveFailure() bool {
 	b.circuitMux.Lock()
 	defer b.circuitMux.Unlock()
 	if !b.passiveHealthEnabled {
-		return
+		return false
 	}
 	b.consecutivePassiveFailures++
 	if int(b.consecutivePassiveFailures) < b.passiveFailureThreshold {
-		return
+		return false
 	}
+	wasEjected := b.passiveEjected
 	b.passiveEjected = true
 	b.passiveEjectedAt = time.Now()
 	b.CircuitState = CircuitOpen
 	b.CircuitOpenedAt = b.passiveEjectedAt
 	b.halfOpenProbeInFlight = false
+	return !wasEjected
+}
+
+func (b *Backend) IsPassiveEjected() bool {
+	b.circuitMux.Lock()
+	defer b.circuitMux.Unlock()
+	return b.passiveEjected
 }
 
 func (b *Backend) RecordPassiveSuccess() {

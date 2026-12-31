@@ -337,6 +337,9 @@ func TestDefaultRetryConfigBehaviorRegression(t *testing.T) {
 	if res.Code != http.StatusAccepted || fallbackHits.Load() != 1 {
 		t.Fatalf("default retry behavior = status %d fallback hits %d; want 202 and 1", res.Code, fallbackHits.Load())
 	}
+	if !strings.Contains(h.MetricsText(), "loadbear_retry_attempts_total 1") {
+		t.Fatalf("retry metric missing: %s", h.MetricsText())
+	}
 	cfg.Proxy.RetryMaxAttempts = 1
 	h, backends := testHandler(t, &cfg, fallback, mustServerURL(t, failingURL))
 	res = perform(h, http.MethodGet, make(http.Header))
@@ -704,6 +707,9 @@ func TestPassiveHealthTimeoutThresholdEjectsBackend(t *testing.T) {
 	}
 	if backends[0].GetCircuitState() != backend.CircuitOpen {
 		t.Fatalf("circuit state after passive timeout failures = %s; want open", backends[0].GetCircuitState())
+	}
+	if !strings.Contains(h.MetricsText(), "loadbear_passive_ejections_total 1") {
+		t.Fatalf("passive ejection metric missing: %s", h.MetricsText())
 	}
 }
 
