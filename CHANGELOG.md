@@ -8,12 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.4.4] - 2026-12-31
 
 ### Added
-- Added `weighted_round_robin` as an alias for `smooth_weighted_round_robin`.
-- Added strategy benchmarks and trusted-`X-Forwarded-For` IP-hash coverage.
-- Added opt-in `passive_health` ejection for consecutive live dial, timeout, and 5xx failures.
+- Opt-in passive health ejection via the new `passive_health` config block: per-backend consecutive dial/timeout/5xx failure tracking, configurable failure threshold (default 5) and ejection cooldown (default 30s), half-open re-admission reusing existing circuit-breaker primitives. Disabled by default — existing configs behave exactly as before
+- `weighted_round_robin` strategy alias for `smooth_weighted_round_robin`
+- Per-strategy balancer benchmarks, wired into bench scripts
+- `examples/config.weighted.yaml` weighted configuration example
+- Trusted-source `X-Forwarded-For` test coverage for `ip_hash`
 
 ### Changed
-- Centralized balancing strategy name validation for configuration and runtime construction.
+- Passive health settings applied consistently at startup and on reload (centralized in `NewHandler`)
+- Centralized balancing strategy validation with actionable unknown-strategy errors
+- README and example configs updated for passive health and strategy options
+
+### Fixed
+- Stabilized health-reload cancellation test with deadline polling (replaces bare sleep)
+- Corrected per-strategy distribution test assumptions (`least_connections`, `ip_hash`)
+- Removed atomic value copy flagged by `go vet`
 
 ## [0.4.3] - 2026-12-30
 
