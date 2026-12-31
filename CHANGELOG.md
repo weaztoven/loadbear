@@ -5,16 +5,27 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.5] - 2026-12-31
 
 ### Added
-- Added optional `proxy.request_timeout_budget` for one deadline covering all upstream attempts and retry backoff.
-- Added `/status` uptime and normalized-config SHA-256 identifier fields.
-- Added bounded status-class, in-flight, retry, passive ejection, half-open, and ejected-backend metrics.
+- Optional `proxy.request_timeout_budget`: single deadline covering all upstream attempts and retry backoff for one request. Absent or `0` leaves existing timeout behavior unchanged.
+- Bounded HTTP status-class request counters, in-flight request gauge, retry-attempts counter, passive ejection + half-open counters, and passive ejection gauge.
+- `/status` endpoint additions: uptime, config identifier (hash of normalized config). All existing JSON fields preserved.
+- `FuzzConfigParse` with CI-friendly 5-second seed run in `internal/config`.
+- Focused tests raising `cmd/loadbear` coverage to 70%+, `internal/backend` to 90%+, `internal/health` to 89%+.
+- Reload-file, signal-drain, shutdown, admin, banner, and version startup tests in `cmd/loadbear`.
 
 ### Changed
-- Documented that `proxy.retry_max_attempts` is a total-attempt limit (initial attempt plus retries); `1` disables retries.
-- **Breaking observability change:** Prometheus backend labels now use deterministic SHA-256 URL slugs instead of P4's positional `backend-N` labels, preserving dashboard series across reorder/add/remove reloads.
+- **Breaking change for dashboards**: backend metric labels are now deterministic URL-derived slugs instead of positional `backend-N` identifiers. Labels remain stable across reloads and when backends are added/removed/ reordered.
+- Retry semantics documented: `proxy.retry_max_attempts` counts total attempts including the initial one (`2` = one retry, `1` = retries explicitly disabled).
+- Startup-only config fields kept immutable across reloads; only P2/P3/P4 reloadable fields are swapped.
+- All remaining test `time.Sleep` synchronization replaced with deadline polling, channels, and timers.
+- P4 label scheme updated to eliminate raw-URL label cardinality risk.
+
+### Fixed
+- Race condition discovered during P4 validation: reload config pointer swap made handler state unsafe under concurrent reloads; corrected by keeping startup-only config immutable and synchronizing only reloadable fields.
+- `nil`-backend edge case in bounded label assignment (counting now considers only configured backends).
+- Startup-only reload behavior invariant: added backends inherit startup circuit/passive settings, not later startup-only config changes.
 
 ## [0.4.4] - 2026-12-31
 
