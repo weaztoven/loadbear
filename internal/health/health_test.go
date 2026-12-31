@@ -103,6 +103,47 @@ func TestCheckerStopsCleanly(t *testing.T) {
 	checker.Stop()
 }
 
+func TestSetBackendsRemovesRemovedState(t *testing.T) {
+	first, err := backend.New("http://127.0.0.1:8081", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := backend.New("http://127.0.0.1:8082", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checker := New([]*backend.Backend{first, second}, "/health", time.Hour, time.Second, 1, 1,
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	checker.check(first)
+	checker.SetBackends([]*backend.Backend{second})
+	snapshot := checker.backendSnapshot()
+	if len(snapshot) != 1 || snapshot[0] != second {
+		t.Fatalf("backend snapshot = %#v; want only second", snapshot)
+	}
+	checker.Stop()
+}
+
+func TestCanceledCheckDoesNotMarkBackendUnhealthy(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	b, err := backend.New(server.URL, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checker := New([]*backend.Backend{b}, "/health", time.Hour, time.Millisecond, 1, 1,
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	checker.cancel()
+	if checker.check(b) {
+		t.Fatal("canceled checker returned healthy")
+	}
+	if !b.IsHealthy() {
+		t.Fatal("canceled check changed backend health")
+	}
+	checker.Stop()
+}
+
 func TestCheckerStopBeforeStart(t *testing.T) {
 	checker := New(nil, "/health", 0, time.Second, 1, 1, slog.Default())
 	checker.Stop()

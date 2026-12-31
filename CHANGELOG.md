@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Documented that `proxy.retry_max_attempts` is a total-attempt limit (initial attempt plus retries); `1` disables retries.
+- **Breaking observability change:** Prometheus backend labels now use deterministic SHA-256 URL slugs instead of P4's positional `backend-N` labels, preserving dashboard series across reorder/add/remove reloads.
 
 ## [0.4.4] - 2026-12-31
 

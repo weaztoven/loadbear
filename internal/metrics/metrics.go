@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"sort"
 	"strconv"
@@ -261,11 +262,9 @@ func (m *Metrics) PrometheusText() string {
 		return backends[i].URL.String() < backends[j].URL.String()
 	})
 	backendLabels := make(map[*backend.Backend]string)
-	backendIndex := 0
 	for _, backendItem := range backends {
 		if backendItem != nil {
-			backendIndex++
-			backendLabels[backendItem] = fmt.Sprintf("backend-%d", backendIndex)
+			backendLabels[backendItem] = stableBackendLabel(backendItem.URL.String())
 		}
 	}
 
@@ -403,6 +402,11 @@ func (m *Metrics) PrometheusText() string {
 
 func escapeLabel(value string) string {
 	return strings.NewReplacer(`\`, `\\`, "\n", `\n`, `"`, `\"`).Replace(value)
+}
+
+func stableBackendLabel(rawURL string) string {
+	sum := sha256.Sum256([]byte(rawURL))
+	return fmt.Sprintf("backend-%x", sum[:6])
 }
 
 func circuitStateValue(state backend.CircuitState) int {

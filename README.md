@@ -262,7 +262,7 @@ Metric families also include:
 - `loadbear_passive_half_open_admissions_total`
 - `loadbear_backend_ejected{backend="backend-N"}`
 
-Backend labels are bounded synthetic IDs (`backend-1`, `backend-2`, ...) derived from the configured set, never raw URLs or client addresses.
+Backend labels are deterministic 12-character hex slugs prefixed by `backend-`, derived from each backend URL (for example `backend-<sha256-prefix>`). They remain unchanged across reorder, add/remove reloads, and never expose raw URLs or client addresses.
 
 Go profiling is disabled by default. Set `admin.pprof: true` to enable `GET /debug/pprof/` and its standard profile handlers on the admin listener. These endpoints expose runtime internals and can consume resources while collecting profiles; keep `admin_listen` private or loopback-bound and never expose the pprof routes publicly.
 
@@ -298,25 +298,25 @@ loadbear_request_latency_seconds_sum 20.013
 loadbear_request_latency_seconds_count 3
 # HELP loadbear_backend_up Backend health gauge.
 # TYPE loadbear_backend_up gauge
-loadbear_backend_up{backend="backend-1"} 1
+loadbear_backend_up{backend="backend-<12-char-hex>"} 1
 # HELP loadbear_backend_requests_total Total requests sent to each backend.
 # TYPE loadbear_backend_requests_total counter
-loadbear_backend_requests_total{backend="backend-1"} 2
+loadbear_backend_requests_total{backend="backend-<12-char-hex>"} 2
 # HELP loadbear_backend_failures_total Total failed requests for each backend.
 # TYPE loadbear_backend_failures_total counter
-loadbear_backend_failures_total{backend="backend-1"} 1
+loadbear_backend_failures_total{backend="backend-<12-char-hex>"} 1
 # HELP loadbear_backend_active_connections Active backend connections.
 # TYPE loadbear_backend_active_connections gauge
-loadbear_backend_active_connections{backend="backend-1"} 1
+loadbear_backend_active_connections{backend="backend-<12-char-hex>"} 1
 # HELP loadbear_circuit_state Backend circuit state (0 closed, 1 open, 2 half-open).
 # TYPE loadbear_circuit_state gauge
-loadbear_circuit_state{backend="backend-1"} 0
+loadbear_circuit_state{backend="backend-<12-char-hex>"} 0
 # HELP loadbear_active_tunnels Total number of active upgraded tunnels.
 # TYPE loadbear_active_tunnels gauge
 loadbear_active_tunnels 0
 # HELP loadbear_backend_active_tunnels Active upgraded tunnels per backend.
 # TYPE loadbear_backend_active_tunnels gauge
-loadbear_backend_active_tunnels{backend="backend-1"} 0
+loadbear_backend_active_tunnels{backend="backend-<12-char-hex>"} 0
 # HELP loadbear_tunnel_duration_seconds Duration of completed upgraded tunnels in seconds.
 # TYPE loadbear_tunnel_duration_seconds histogram
 loadbear_tunnel_duration_seconds_bucket{le="1"} 0
@@ -331,11 +331,11 @@ loadbear_tunnel_duration_seconds_sum 75
 loadbear_tunnel_duration_seconds_count 1
 # HELP loadbear_tunnel_closed_total Total number of closed upgraded tunnels by backend and reason.
 # TYPE loadbear_tunnel_closed_total counter
-loadbear_tunnel_closed_total{backend="backend-1",reason="client_closed"} 0
-loadbear_tunnel_closed_total{backend="backend-1",reason="upstream_closed"} 0
-loadbear_tunnel_closed_total{backend="backend-1",reason="upstream_error"} 1
-loadbear_tunnel_closed_total{backend="backend-1",reason="shutdown_forced"} 0
-loadbear_tunnel_closed_total{backend="backend-1",reason="unknown"} 0
+loadbear_tunnel_closed_total{backend="backend-<12-char-hex>",reason="client_closed"} 0
+loadbear_tunnel_closed_total{backend="backend-<12-char-hex>",reason="upstream_closed"} 0
+loadbear_tunnel_closed_total{backend="backend-<12-char-hex>",reason="upstream_error"} 1
+loadbear_tunnel_closed_total{backend="backend-<12-char-hex>",reason="shutdown_forced"} 0
+loadbear_tunnel_closed_total{backend="backend-<12-char-hex>",reason="unknown"} 0
 ```
 
 For example, query them at `http://localhost:9090/status` and `http://localhost:9090/metrics`.

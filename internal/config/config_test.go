@@ -313,3 +313,25 @@ func TestLoadWithoutPathRequiresBackends(t *testing.T) {
 		t.Fatalf("Load without path error = %v", err)
 	}
 }
+
+func FuzzConfigParse(f *testing.F) {
+	seeds := []string{
+		"",
+		"listen: \":8080\"\n",
+		"backends:\n",
+		"backends:\n  - url: http://127.0.0.1:8081\n    weight: 1\n",
+		"health:\n  interval: soon\n",
+		"proxy:\n  request_timeout_budget: -1s\n",
+		"passive_health:\n  failure_threshold: 0\n",
+		"backends: [[nested\n",
+	}
+	for _, seed := range seeds {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, data string) {
+		cfg := DefaultConfig()
+		if err := yaml.Unmarshal([]byte(data), &cfg); err == nil {
+			_ = cfg.Validate()
+		}
+	})
+}

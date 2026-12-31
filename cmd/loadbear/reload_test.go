@@ -2,11 +2,14 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +23,159 @@ import (
 	"github.com/weaztoven/loadbear/internal/metrics"
 	"github.com/weaztoven/loadbear/internal/proxy"
 )
+
+func stableBackendLabel(rawURL string) string {
+	sum := sha256.Sum256([]byte(rawURL))
+	return fmt.Sprintf("backend-%x", sum[:6])
+}
+
+func TestNewReloadManagerDefaultsNilLogger(t *testing.T) {
+	cfg := reloadTestConfig("round_robin")
+	handler := &proxy.Handler{}
+	manager := newReloadManager("", cfg, handler, nil, nil)
+	if manager.logger == nil {
+		t.Fatal("nil logger was not defaulted")
+	}
+}
+
+func TestSameHealthSettings(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	cfg := reloadTestConfig("round_robin", server)
+	_, _, checker := newReloadTestManager(t, cfg, nil)
+	if !sameHealthSettings(checker, cfg.Health) {
+		t.Fatal("identical health settings did not match")
+	}
+	updated := cfg.Health
+	updated.Path = "/changed"
+	if sameHealthSettings(checker, updated) {
+		t.Fatal("changed health settings matched")
+	}
+	updated = cfg.Health
+	updated.Interval = config.YAMLDuration(time.Hour)
+	if sameHealthSettings(checker, updated) {
+		t.Fatal("changed health interval matched")
+	}
+	updated = cfg.Health
+	updated.Timeout = config.YAMLDuration(time.Hour)
+	if sameHealthSettings(checker, updated) {
+		t.Fatal("changed health timeout matched")
+	}
+	updated = cfg.Health
+	updated.HealthyThreshold++
+	if sameHealthSettings(checker, updated) {
+		t.Fatal("changed healthy threshold matched")
+	}
+	updated = cfg.Health
+	updated.UnhealthyThreshold++
+	if sameHealthSettings(checker, updated) {
+		t.Fatal("changed unhealthy threshold matched")
+	}
+	if sameHealthSettings(nil, cfg.Health) {
+		t.Fatal("nil checker matched health settings")
+	}
+}
+
+func TestReloadFromFileAndStopHealthChecker(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	path := filepath.Join(t.TempDir(), "reload.yaml")
+	data := fmt.Sprintf("listen: \":8080\"\nstrategy: round_robin\nbackends:\n  - url: %q\n    weight: 1\n", server.URL)
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	initial := reloadTestConfig("round_robin", server)
+	manager, handler, checker := newReloadTestManager(t, initial, nil)
+	manager.configPath = path
+	if err := manager.ReloadFromFile(); err != nil {
+		t.Fatalf("ReloadFromFile: %v", err)
+	}
+	if handler.StrategyName() != "round_robin" {
+		t.Fatalf("reloaded strategy = %q", handler.StrategyName())
+	}
+	manager.StopHealthChecker()
+	if manager.healthChecker != nil {
+		t.Fatal("StopHealthChecker did not clear checker")
+	}
+	checker.Stop()
+
+	if err := os.WriteFile(path, []byte("listen: \"\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.ReloadFromFile(); err == nil {
+		t.Fatal("ReloadFromFile accepted invalid config")
+	}
+}
+
+func TestReloadAddsBackendWithCircuitAndPassiveDefaults(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	initial := reloadTestConfig("round_robin")
+	initial.PassiveHealth.Enabled = false
+	initial.Proxy.CircuitFailureThreshold = 7
+	initial.Proxy.CircuitCooldown = config.YAMLDuration(time.Minute)
+	manager, handler, _ := newReloadTestManager(t, initial, nil)
+
+	updated := reloadTestConfig("least_connections", server)
+	updated.Proxy.CircuitFailureThreshold = 7
+	updated.Proxy.CircuitCooldown = config.YAMLDuration(time.Minute)
+	updated.PassiveHealth.Enabled = true
+	updated.PassiveHealth.FailureThreshold = 3
+	updated.PassiveHealth.EjectionCooldown = config.YAMLDuration(time.Minute)
+	if err := manager.Reload(updated); err != nil {
+		t.Fatal(err)
+	}
+	current := handler.CurrentBackends()
+	if len(current) != 1 {
+		t.Fatalf("added backend count = %d", len(current))
+	}
+	if current[0].CircuitFailureThreshold != 7 || current[0].CircuitCooldown != time.Minute {
+		t.Fatal("added backend did not receive circuit defaults")
+	}
+	if current[0].GetCircuitState() != backend.CircuitClosed {
+		t.Fatalf("added backend circuit state = %s", current[0].GetCircuitState())
+	}
+}
+
+func TestReloadRejectsInvalidBackendAndFile(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	cfg := reloadTestConfig("round_robin", server)
+	manager, _, _ := newReloadTestManager(t, cfg, nil)
+	if err := manager.Reload(nil); err == nil {
+		t.Fatal("nil reload config was accepted")
+	}
+	invalidBackend := reloadTestConfig("round_robin")
+	invalidBackend.Backends = []config.BackendConfig{{URL: "http://", Weight: 1}}
+	if err := manager.Reload(invalidBackend); err == nil {
+		t.Fatal("invalid backend reload was accepted")
+	}
+	manager.configPath = filepath.Join(t.TempDir(), "missing.yaml")
+	if err := manager.ReloadFromFile(); err == nil {
+		t.Fatal("missing reload file was accepted")
+	}
+}
+
+func TestDrainReloadSignals(t *testing.T) {
+	signals := make(chan os.Signal, 3)
+	signals <- os.Interrupt
+	signals <- os.Interrupt
+	drainReloadSignals(signals)
+	select {
+	case <-signals:
+		t.Fatal("drainReloadSignals left buffered signals")
+	default:
+	}
+	drainReloadSignals(nil)
+}
 
 func reloadTestConfig(strategy string, servers ...*httptest.Server) *config.Config {
 	cfg := config.DefaultConfig()
@@ -170,8 +326,8 @@ func TestReloadAddsRemovesAndPreservesUnchangedBackendState(t *testing.T) {
 	}
 	metricText := handler.MetricsText()
 	if len(handler.Status()) != 2 ||
-		!strings.Contains(metricText, `loadbear_backend_requests_total{backend="backend-1"}`) ||
-		!strings.Contains(metricText, `loadbear_backend_requests_total{backend="backend-2"}`) ||
+		!strings.Contains(metricText, fmt.Sprintf(`loadbear_backend_requests_total{backend="%s"}`, stableBackendLabel(servers[0].URL))) ||
+		!strings.Contains(metricText, fmt.Sprintf(`loadbear_backend_requests_total{backend="%s"}`, stableBackendLabel(servers[2].URL))) ||
 		strings.Contains(metricText, servers[1].URL) {
 		t.Fatal("status and metrics did not reflect the reloaded backend set")
 	}
@@ -198,6 +354,10 @@ func TestInvalidReloadKeepsOldBackendListServing(t *testing.T) {
 	invalidConfigs := map[string]*config.Config{
 		"duplicate URLs": reloadTestConfig("round_robin", server, server),
 		"zero backends":  reloadTestConfig("round_robin"),
+		"unknown strategy": func() *config.Config {
+			cfg := reloadTestConfig("unknown", server)
+			return cfg
+		}(),
 		"bad weight": func() *config.Config {
 			cfg := reloadTestConfig("round_robin", server)
 			cfg.Backends[0].Weight = 0
@@ -326,9 +486,9 @@ func TestHealthCheckerTracksReloadedBackendsAndStops(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitReloadCondition(t, time.Second, func() bool { return hits[2].Load() > 0 })
-	time.Sleep(20 * time.Millisecond)
 	removedHits := hits[1].Load()
-	time.Sleep(20 * time.Millisecond)
+	timer := time.NewTimer(20 * time.Millisecond)
+	<-timer.C
 	if got := hits[1].Load(); got != removedHits {
 		t.Fatalf("health checker continued probing removed backend: %d -> %d", removedHits, got)
 	}
@@ -490,11 +650,13 @@ func TestHealthReloadCancelsInflightCheckWithoutChangingBackendHealth(t *testing
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(2 * time.Second)
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
 	for time.Now().Before(deadline) {
 		if inFlight.Load() == 0 {
 			break
 		}
-		time.Sleep(10 * time.Millisecond)
+		<-ticker.C
 	}
 	if got := inFlight.Load(); got != 0 {
 		t.Fatalf("in-flight old health check remained active after reload: %d", got)
@@ -598,11 +760,13 @@ func TestConcurrentHealthSettingsReloadsAreSafe(t *testing.T) {
 func waitReloadCondition(t *testing.T, timeout time.Duration, condition func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
 	for time.Now().Before(deadline) {
 		if condition() {
 			return
 		}
-		time.Sleep(time.Millisecond)
+		<-ticker.C
 	}
 	if !condition() {
 		t.Fatal("condition was not met before timeout")

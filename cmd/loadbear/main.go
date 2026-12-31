@@ -48,21 +48,12 @@ func main() {
 	if !noBanner {
 		printBanner()
 	}
-	backends := make([]*backend.Backend, 0, len(cfg.Backends))
-	for _, item := range cfg.Backends {
-		parsed, err := backend.New(item.URL, item.Weight)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "invalid backend %q: %v\n", item.URL, err)
-			os.Exit(1)
-		}
-		parsed.CircuitFailureThreshold = cfg.Proxy.CircuitFailureThreshold
-		parsed.CircuitCooldown = cfg.Proxy.CircuitCooldown.Duration()
-		parsed.ConfigurePassiveHealth(cfg.PassiveHealth.Enabled,
-			cfg.PassiveHealth.FailureThreshold,
-			cfg.PassiveHealth.EjectionCooldown.Duration())
-		backends = append(backends, parsed)
+	backends, err := buildBackends(cfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "invalid backend: %v\n", err)
+		os.Exit(1)
 	}
-	strategy, err := balancer.New(cfg.Strategy)
+	strategy, err := buildStrategy(cfg)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "strategy error: %v\n", err)
 		os.Exit(1)
@@ -73,24 +64,8 @@ func main() {
 	adminMux := newAdminMux(cfg, handler)
 	proxyMux := http.NewServeMux()
 	proxyMux.Handle("/", recoverMiddleware(handler))
-	proxyServer := &http.Server{
-		Addr:              cfg.Listen,
-		Handler:           proxyMux,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       cfg.Proxy.RequestTimeout.Duration(),
-		WriteTimeout:      cfg.Proxy.RequestTimeout.Duration(),
-		IdleTimeout:       60 * time.Second,
-		MaxHeaderBytes:    1 << 20,
-	}
-	adminServer := &http.Server{
-		Addr:              cfg.AdminListen,
-		Handler:           adminMux,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       5 * time.Second,
-		WriteTimeout:      10 * time.Second,
-		IdleTimeout:       20 * time.Second,
-		MaxHeaderBytes:    1 << 20,
-	}
+	proxyServer := newProxyServer(cfg, proxyMux)
+	adminServer := newAdminServer(cfg, adminMux)
 	if cfg.Health.Path == "" {
 		cfg.Health.Path = "/health"
 	}
@@ -131,6 +106,59 @@ func main() {
 			_ = reloader.ReloadFromFile()
 		}
 	}
+}
+
+func buildBackends(cfg *config.Config) ([]*backend.Backend, error) {
+	if cfg == nil {
+		return nil, fmt.Errorf("config is nil")
+	}
+	backends := make([]*backend.Backend, 0, len(cfg.Backends))
+	for _, item := range cfg.Backends {
+		parsed, err := backend.New(item.URL, item.Weight)
+		if err != nil {
+			return nil, fmt.Errorf("invalid backend %q: %w", item.URL, err)
+		}
+		parsed.CircuitFailureThreshold = cfg.Proxy.CircuitFailureThreshold
+		parsed.CircuitCooldown = cfg.Proxy.CircuitCooldown.Duration()
+		parsed.ConfigurePassiveHealth(cfg.PassiveHealth.Enabled,
+			cfg.PassiveHealth.FailureThreshold,
+			cfg.PassiveHealth.EjectionCooldown.Duration())
+		backends = append(backends, parsed)
+	}
+	return backends, nil
+}
+
+func newProxyServer(cfg *config.Config, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr: cfg.Listen, Handler: handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       cfg.Proxy.RequestTimeout.Duration(),
+		WriteTimeout:      cfg.Proxy.RequestTimeout.Duration(),
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 20,
+	}
+}
+
+func newAdminServer(cfg *config.Config, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr: cfg.AdminListen, Handler: handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       5 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       20 * time.Second,
+		MaxHeaderBytes:    1 << 20,
+	}
+}
+
+func buildStrategy(cfg *config.Config) (balancer.Strategy, error) {
+	if cfg == nil {
+		return nil, fmt.Errorf("config is nil")
+	}
+	strategy, err := balancer.New(cfg.Strategy)
+	if err != nil {
+		return nil, fmt.Errorf("strategy error: %w", err)
+	}
+	return strategy, nil
 }
 
 func newAdminMux(cfg *config.Config, handler *proxy.Handler) *http.ServeMux {

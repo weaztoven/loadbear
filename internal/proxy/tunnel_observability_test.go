@@ -3,6 +3,7 @@ package proxy
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"net"
@@ -15,6 +16,11 @@ import (
 	"github.com/weaztoven/loadbear/internal/backend"
 	"github.com/weaztoven/loadbear/internal/config"
 )
+
+func stableBackendLabel(rawURL string) string {
+	sum := sha256.Sum256([]byte(rawURL))
+	return fmt.Sprintf("backend-%x", sum[:6])
+}
 
 type tunnelTestFixture struct {
 	handler       *Handler
@@ -224,7 +230,7 @@ func TestTunnelCloseReasonsAndActiveGauges(t *testing.T) {
 			fixture := newTunnelTestFixture(t, cfg)
 			before := fixture.handler.MetricsText()
 			if !strings.Contains(before, "loadbear_active_tunnels 1") ||
-				!strings.Contains(before, `loadbear_backend_active_tunnels{backend="backend-1"} 1`) {
+				!strings.Contains(before, fmt.Sprintf(`loadbear_backend_active_tunnels{backend="%s"} 1`, stableBackendLabel(fixture.backend.URL.String()))) {
 				t.Fatalf("active tunnel gauges not incremented:\n%s", before)
 			}
 			test.close(t, fixture)
@@ -232,8 +238,8 @@ func TestTunnelCloseReasonsAndActiveGauges(t *testing.T) {
 			after := fixture.handler.MetricsText()
 			for _, line := range []string{
 				"loadbear_active_tunnels 0",
-				`loadbear_backend_active_tunnels{backend="backend-1"} 0`,
-				fmt.Sprintf(`loadbear_tunnel_closed_total{backend="backend-1",reason="%s"} 1`, test.reason),
+				fmt.Sprintf(`loadbear_backend_active_tunnels{backend="%s"} 0`, stableBackendLabel(fixture.backend.URL.String())),
+				fmt.Sprintf(`loadbear_tunnel_closed_total{backend="%s",reason="%s"} 1`, stableBackendLabel(fixture.backend.URL.String()), test.reason),
 			} {
 				if !strings.Contains(after, line) {
 					t.Errorf("metrics missing %q:\n%s", line, after)
@@ -402,8 +408,8 @@ func TestClientInitiatedWebSocketCloseDoesNotCountAsTunnelError(t *testing.T) {
 			got, b.GetCircuitState())
 	}
 	closeMetric := fmt.Sprintf(
-		`loadbear_tunnel_closed_total{backend="backend-1",reason="upstream_closed"} %d`,
-		threshold+1,
+		`loadbear_tunnel_closed_total{backend="%s",reason="upstream_closed"} %d`,
+		stableBackendLabel(b.URL.String()), threshold+1,
 	)
 	if !strings.Contains(handler.MetricsText(), closeMetric) {
 		t.Fatalf("clean close reason was not retained in metrics:\n%s", handler.MetricsText())

@@ -206,8 +206,10 @@ func TestWebSocketUpgradePassthrough(t *testing.T) {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(time.Second)
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
 	for backends[0].ActiveConnections.Load() != 0 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+		<-ticker.C
 	}
 	if got := backends[0].ActiveConnections.Load(); got != 0 {
 		t.Fatalf("active connections after upgrade close = %d, want 0", got)
@@ -1043,8 +1045,10 @@ func TestLeastConnectionsActiveCountReleasedOnTimeoutAndCancel(t *testing.T) {
 				t.Fatal("proxy request did not terminate")
 			}
 			deadline := time.Now().Add(time.Second)
+			ticker := time.NewTicker(time.Millisecond)
+			defer ticker.Stop()
 			for backends[0].ActiveConnections.Load() != 0 && time.Now().Before(deadline) {
-				time.Sleep(time.Millisecond)
+				<-ticker.C
 			}
 			if got := backends[0].ActiveConnections.Load(); got != 0 {
 				t.Fatalf("active connection count = %d after request ended", got)
@@ -1266,7 +1270,8 @@ func TestProxyErrorStatusesAndPlainTextBodies(t *testing.T) {
 	})
 	t.Run("gateway timeout", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			time.Sleep(100 * time.Millisecond)
+			timer := time.NewTimer(100 * time.Millisecond)
+			<-timer.C
 			_, _ = fmt.Fprint(w, "late")
 		}))
 		defer server.Close()

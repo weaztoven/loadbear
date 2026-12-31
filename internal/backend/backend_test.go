@@ -50,6 +50,10 @@ func TestHealthAndAtomicCounters(t *testing.T) {
 	if !b.IsHealthy() {
 		t.Fatal("backend should be healthy")
 	}
+	b.SetWeight(7)
+	if b.GetWeight() != 7 {
+		t.Fatalf("weight = %d; want 7", b.GetWeight())
+	}
 	b.IncrementActive()
 	b.RecordRequest()
 	b.RecordFailure()
@@ -200,6 +204,66 @@ func TestExport(t *testing.T) {
 		exported["total_requests"] != uint64(1) || exported["total_failures"] != uint64(1) ||
 		exported["circuit_state"] != string(CircuitClosed) || exported["weight"] != 4 {
 		t.Fatalf("unexpected export: %#v", exported)
+	}
+}
+
+func TestTunnelAndProbeStateTransitions(t *testing.T) {
+	b, err := New("http://127.0.0.1:8080", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.CircuitFailureThreshold = 1
+	b.RecordTunnelFailure()
+	if b.GetCircuitState() != CircuitOpen {
+		t.Fatalf("tunnel failure state = %s; want open", b.GetCircuitState())
+	}
+	b.RecordTunnelSuccess()
+	if got := b.CircuitState; got != CircuitOpen {
+		t.Fatalf("tunnel success unexpectedly changed open state: %s", got)
+	}
+	b.CircuitOpenedAt = time.Now().Add(-time.Hour)
+	b.CircuitCooldown = time.Millisecond
+	allowed, probe := b.AllowRequestWithProbe()
+	if !allowed || !probe {
+		t.Fatalf("expired tunnel circuit admission = %v/%v", allowed, probe)
+	}
+	b.AbortHalfOpenProbe()
+	if b.GetCircuitState() != CircuitOpen {
+		t.Fatalf("aborted probe state = %s; want open", b.GetCircuitState())
+	}
+	b.CircuitState = CircuitHalfOpen
+	b.halfOpenProbeInFlight = true
+	b.AbortHalfOpenProbe()
+	if b.CircuitState != CircuitOpen {
+		t.Fatal("abort did not reopen half-open circuit")
+	}
+	b.CircuitState = CircuitHalfOpen
+	b.CircuitOpenedAt = time.Now().Add(-time.Hour)
+	b.CircuitCooldown = time.Millisecond
+	b.RecordHandshakeSuccess()
+	if b.CircuitState != CircuitClosed {
+		t.Fatalf("handshake success state = %s; want closed", b.CircuitState)
+	}
+}
+
+func TestConfigurePassiveHealthDisableAndReset(t *testing.T) {
+	b, err := New("http://127.0.0.1:8080", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.ConfigurePassiveHealth(true, 1, time.Minute)
+	if !b.RecordPassiveFailure() {
+		t.Fatal("first passive failure did not eject")
+	}
+	if !b.IsPassiveEjected() {
+		t.Fatal("backend not marked passively ejected")
+	}
+	b.ConfigurePassiveHealth(false, 5, time.Second)
+	if b.IsPassiveEjected() {
+		t.Fatal("disabled passive health retained ejection")
+	}
+	if b.GetCircuitState() != CircuitClosed {
+		t.Fatalf("disabled passive health state = %s; want closed", b.GetCircuitState())
 	}
 }
 

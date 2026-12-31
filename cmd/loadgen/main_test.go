@@ -72,7 +72,8 @@ func TestRunPhaseDrainsInflightRequestAfterDuration(t *testing.T) {
 	started := make(chan struct{}, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		started <- struct{}{}
-		time.Sleep(25 * time.Millisecond)
+		timer := time.NewTimer(25 * time.Millisecond)
+		<-timer.C
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()

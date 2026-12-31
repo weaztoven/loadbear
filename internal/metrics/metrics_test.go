@@ -1,6 +1,7 @@
 package metrics_test
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,6 +19,11 @@ import (
 	"github.com/weaztoven/loadbear/internal/metrics"
 	"github.com/weaztoven/loadbear/internal/proxy"
 )
+
+func stableBackendLabel(rawURL string) string {
+	sum := sha256.Sum256([]byte(rawURL))
+	return fmt.Sprintf("backend-%x", sum[:6])
+}
 
 func TestMetricsSnapshotAndPrometheusOutput(t *testing.T) {
 	b, err := backend.New("http://127.0.0.1:8081", 1)
@@ -48,8 +54,8 @@ func TestMetricsSnapshotAndPrometheusOutput(t *testing.T) {
 		"loadbear_request_latency_seconds_bucket{le=\"+Inf\"} 3",
 		"loadbear_request_latency_seconds_sum 20.013",
 		"loadbear_request_latency_seconds_count 3",
-		"loadbear_backend_up{backend=\"backend-1\"} 1",
-		"loadbear_backend_active_connections{backend=\"backend-1\"} 1",
+		fmt.Sprintf(`loadbear_backend_up{backend="%s"} 1`, stableBackendLabel("http://127.0.0.1:8081")),
+		fmt.Sprintf(`loadbear_backend_active_connections{backend="%s"} 1`, stableBackendLabel("http://127.0.0.1:8081")),
 	} {
 		if !strings.Contains(text, metric) {
 			t.Errorf("Prometheus output missing %q:\n%s", metric, text)
@@ -77,10 +83,10 @@ func TestPrometheusHistogramIsCumulativeAndIncludesSumAndCount(t *testing.T) {
 		"loadbear_request_latency_seconds_bucket{le=\"+Inf\"} 3",
 		"loadbear_request_latency_seconds_sum 20.013",
 		"loadbear_request_latency_seconds_count 3",
-		`loadbear_backend_up{backend="backend-1"} 1`,
-		`loadbear_backend_requests_total{backend="backend-1"} 2`,
-		`loadbear_backend_ejected{backend="backend-1"} 0`,
-		`loadbear_tunnel_closed_total{backend="backend-1",reason="upstream_error"} 1`,
+		fmt.Sprintf(`loadbear_backend_up{backend="%s"} 1`, stableBackendLabel("http://127.0.0.1:8081")),
+		fmt.Sprintf(`loadbear_backend_requests_total{backend="%s"} 2`, stableBackendLabel("http://127.0.0.1:8081")),
+		fmt.Sprintf(`loadbear_backend_ejected{backend="%s"} 0`, stableBackendLabel("http://127.0.0.1:8081")),
+		fmt.Sprintf(`loadbear_tunnel_closed_total{backend="%s",reason="upstream_error"} 1`, stableBackendLabel("http://127.0.0.1:8081")),
 	} {
 		if !strings.Contains(got, metric) {
 			t.Fatalf("Prometheus output missing %q:\n%s", metric, got)
@@ -95,7 +101,7 @@ func TestPrometheusLabelsUseFullBackendURL(t *testing.T) {
 	}
 	b.URL.Path = "/api"
 	text := metrics.New([]*backend.Backend{b}).PrometheusText()
-	if !strings.Contains(text, `loadbear_backend_up{backend="backend-1"} 1`) ||
+	if !strings.Contains(text, fmt.Sprintf(`loadbear_backend_up{backend="%s"} 1`, stableBackendLabel(b.URL.String()))) ||
 		strings.Contains(text, "127.0.0.1:8081") {
 		t.Fatalf("backend metric uses raw URL label:\n%s", text)
 	}
@@ -113,15 +119,15 @@ func TestPrometheusOutputTracksBackendReloads(t *testing.T) {
 	collector := metrics.New([]*backend.Backend{remaining, removed})
 	collector.RecordTunnelOpened(removed)
 	before := collector.PrometheusText()
-	if !strings.Contains(before, `loadbear_backend_requests_total{backend="backend-1"}`) &&
-		!strings.Contains(before, `loadbear_backend_requests_total{backend="backend-2"}`) {
+	if !strings.Contains(before, fmt.Sprintf(`loadbear_backend_requests_total{backend="%s"}`, stableBackendLabel("http://127.0.0.1:8082"))) &&
+		!strings.Contains(before, fmt.Sprintf(`loadbear_backend_requests_total{backend="%s"}`, stableBackendLabel("http://127.0.0.1:8081"))) {
 		t.Fatalf("initial output missing backend request series:\n%s", before)
 	}
 	collector.SetBackends([]*backend.Backend{remaining})
 	after := collector.PrometheusText()
-	if !strings.Contains(after, `loadbear_backend_requests_total{backend="backend-1"}`) ||
+	if !strings.Contains(after, fmt.Sprintf(`loadbear_backend_requests_total{backend="%s"}`, stableBackendLabel("http://127.0.0.1:8082"))) ||
 		strings.Contains(after, "127.0.0.1:8081") ||
-		strings.Contains(after, "backend-2") {
+		strings.Contains(after, stableBackendLabel("http://127.0.0.1:8081")) {
 		t.Fatalf("output did not reflect backend reload:\n%s", after)
 	}
 	collector.RecordTunnelClosed(removed, "upstream_closed", time.Second)
@@ -156,9 +162,9 @@ func TestPrometheusCircuitStateValues(t *testing.T) {
 
 	text := metrics.New([]*backend.Backend{closed, open, halfOpen}).PrometheusText()
 	for _, line := range []string{
-		`loadbear_circuit_state{backend="backend-1"} 0`,
-		`loadbear_circuit_state{backend="backend-2"} 1`,
-		`loadbear_circuit_state{backend="backend-3"} 2`,
+		fmt.Sprintf(`loadbear_circuit_state{backend="%s"} 0`, stableBackendLabel("http://127.0.0.1:8081")),
+		fmt.Sprintf(`loadbear_circuit_state{backend="%s"} 1`, stableBackendLabel("http://127.0.0.1:8082")),
+		fmt.Sprintf(`loadbear_circuit_state{backend="%s"} 2`, stableBackendLabel("http://127.0.0.1:8083")),
 	} {
 		if !strings.Contains(text, line) {
 			t.Errorf("Prometheus output missing %q:\n%s", line, text)
@@ -181,7 +187,7 @@ func TestPrometheusTunnelMetricsAndReasons(t *testing.T) {
 	text := collector.PrometheusText()
 	for _, line := range []string{
 		"loadbear_active_tunnels 0",
-		`loadbear_backend_active_tunnels{backend="backend-1"} 0`,
+		fmt.Sprintf(`loadbear_backend_active_tunnels{backend="%s"} 0`, stableBackendLabel("http://127.0.0.1:8081")),
 		`loadbear_tunnel_duration_seconds_bucket{le="1"} 1`,
 		`loadbear_tunnel_duration_seconds_bucket{le="5"} 2`,
 		`loadbear_tunnel_duration_seconds_bucket{le="15"} 3`,
@@ -190,11 +196,11 @@ func TestPrometheusTunnelMetricsAndReasons(t *testing.T) {
 		"loadbear_tunnel_duration_seconds_bucket{le=\"+Inf\"} 5",
 		"loadbear_tunnel_duration_seconds_sum 3681",
 		"loadbear_tunnel_duration_seconds_count 5",
-		`loadbear_tunnel_closed_total{backend="backend-1",reason="client_closed"} 1`,
-		`loadbear_tunnel_closed_total{backend="backend-1",reason="upstream_closed"} 1`,
-		`loadbear_tunnel_closed_total{backend="backend-1",reason="upstream_error"} 1`,
-		`loadbear_tunnel_closed_total{backend="backend-1",reason="shutdown_forced"} 1`,
-		`loadbear_tunnel_closed_total{backend="backend-1",reason="unknown"} 1`,
+		fmt.Sprintf(`loadbear_tunnel_closed_total{backend="%s",reason="client_closed"} 1`, stableBackendLabel("http://127.0.0.1:8081")),
+		fmt.Sprintf(`loadbear_tunnel_closed_total{backend="%s",reason="upstream_closed"} 1`, stableBackendLabel("http://127.0.0.1:8081")),
+		fmt.Sprintf(`loadbear_tunnel_closed_total{backend="%s",reason="upstream_error"} 1`, stableBackendLabel("http://127.0.0.1:8081")),
+		fmt.Sprintf(`loadbear_tunnel_closed_total{backend="%s",reason="shutdown_forced"} 1`, stableBackendLabel("http://127.0.0.1:8081")),
+		fmt.Sprintf(`loadbear_tunnel_closed_total{backend="%s",reason="unknown"} 1`, stableBackendLabel("http://127.0.0.1:8081")),
 	} {
 		if !strings.Contains(text, line) {
 			t.Errorf("Prometheus output missing %q:\n%s", line, text)
@@ -246,6 +252,31 @@ func TestConcurrentPrometheusUpdatesAndBackendSwaps(t *testing.T) {
 	}
 }
 
+func TestStableBackendLabelsSurviveOrderAndReload(t *testing.T) {
+	first, _ := backend.New("http://127.0.0.1:8081", 1)
+	second, _ := backend.New("http://127.0.0.1:8082", 1)
+	collector := metrics.New([]*backend.Backend{first, second})
+	before := collector.PrometheusText()
+	firstLabel := stableBackendLabel(first.URL.String())
+	secondLabel := stableBackendLabel(second.URL.String())
+	if !strings.Contains(before, fmt.Sprintf(`loadbear_backend_up{backend="%s"} 1`, firstLabel)) ||
+		!strings.Contains(before, fmt.Sprintf(`loadbear_backend_up{backend="%s"} 1`, secondLabel)) {
+		t.Fatalf("stable labels missing:\n%s", before)
+	}
+	collector.SetBackends([]*backend.Backend{second, first})
+	reordered := collector.PrometheusText()
+	if !strings.Contains(reordered, fmt.Sprintf(`loadbear_backend_up{backend="%s"} 1`, firstLabel)) ||
+		!strings.Contains(reordered, fmt.Sprintf(`loadbear_backend_up{backend="%s"} 1`, secondLabel)) {
+		t.Fatalf("labels changed after reorder:\n%s", reordered)
+	}
+	collector.SetBackends([]*backend.Backend{second})
+	afterRemoval := collector.PrometheusText()
+	if !strings.Contains(afterRemoval, fmt.Sprintf(`loadbear_backend_up{backend="%s"} 1`, secondLabel)) ||
+		strings.Contains(afterRemoval, firstLabel) {
+		t.Fatalf("stable labels or removed backend incorrect:\n%s", afterRemoval)
+	}
+}
+
 func TestP4MetricsNamesAndCounters(t *testing.T) {
 	b, err := backend.New("http://127.0.0.1:8081", 1)
 	if err != nil {
@@ -269,7 +300,7 @@ func TestP4MetricsNamesAndCounters(t *testing.T) {
 		"loadbear_retry_attempts_total 1",
 		"loadbear_passive_ejections_total 1",
 		"loadbear_passive_half_open_admissions_total 1",
-		`loadbear_backend_ejected{backend="backend-1"} 1`,
+		fmt.Sprintf(`loadbear_backend_ejected{backend="%s"} 1`, stableBackendLabel("http://127.0.0.1:8081")),
 	} {
 		if !strings.Contains(text, metric) {
 			t.Errorf("metrics output missing %q:\n%s", metric, text)

@@ -1,6 +1,8 @@
 package metrics
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -26,11 +28,13 @@ func TestTunnelMetricBackendLabelIsEscaped(t *testing.T) {
 	collector.RecordTunnelOpened(b)
 	collector.RecordTunnelClosed(b, TunnelReasonUpstreamError, 2*time.Second)
 	text := collector.PrometheusText()
-	want := `loadbear_backend_active_tunnels{backend="backend-1"} 0`
+	sum := sha256.Sum256([]byte(b.URL.String()))
+	label := fmt.Sprintf("backend-%x", sum[:6])
+	want := fmt.Sprintf(`loadbear_backend_active_tunnels{backend="%s"} 0`, label)
 	if !strings.Contains(text, want) {
 		t.Fatalf("escaped backend label missing %q:\n%s", want, text)
 	}
-	want = `loadbear_tunnel_closed_total{backend="backend-1",reason="upstream_error"} 1`
+	want = fmt.Sprintf(`loadbear_tunnel_closed_total{backend="%s",reason="upstream_error"} 1`, label)
 	if !strings.Contains(text, want) {
 		t.Fatalf("escaped tunnel label missing %q:\n%s", want, text)
 	}
