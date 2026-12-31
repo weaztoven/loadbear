@@ -29,14 +29,20 @@ type Backend struct {
 	TotalFailures     atomic.Uint64
 	CurrentWeight     atomic.Int64
 
-	CircuitState            CircuitState
-	CircuitFailureThreshold int
-	CircuitCooldown         time.Duration
-	CircuitOpenedAt         time.Time
-	circuitMux              sync.Mutex
-	consecutiveFailures     int32
-	consecutiveTunnelDrops  int32
-	halfOpenProbeInFlight   bool
+	CircuitState               CircuitState
+	CircuitFailureThreshold    int
+	CircuitCooldown            time.Duration
+	CircuitOpenedAt            time.Time
+	circuitMux                 sync.Mutex
+	consecutiveFailures        int32
+	consecutiveTunnelDrops     int32
+	halfOpenProbeInFlight      bool
+	passiveHealthEnabled       bool
+	passiveFailureThreshold    int
+	passiveEjectionCooldown    time.Duration
+	consecutivePassiveFailures int32
+	passiveEjected             bool
+	passiveEjectedAt           time.Time
 }
 
 func New(rawURL string, weight int) (*Backend, error) {
@@ -93,6 +99,51 @@ func (b *Backend) DecrementActive() {
 	b.ActiveConnections.Add(-1)
 }
 
+func (b *Backend) ConfigurePassiveHealth(enabled bool, failureThreshold int, ejectionCooldown time.Duration) {
+	b.circuitMux.Lock()
+	defer b.circuitMux.Unlock()
+	b.passiveHealthEnabled = enabled
+	if failureThreshold > 0 {
+		b.passiveFailureThreshold = failureThreshold
+	}
+	if ejectionCooldown > 0 {
+		b.passiveEjectionCooldown = ejectionCooldown
+	}
+	if !enabled {
+		b.consecutivePassiveFailures = 0
+		if b.passiveEjected {
+			b.CircuitState = CircuitClosed
+			b.halfOpenProbeInFlight = false
+		}
+		b.passiveEjected = false
+	}
+}
+
+func (b *Backend) RecordPassiveFailure() {
+	b.circuitMux.Lock()
+	defer b.circuitMux.Unlock()
+	if !b.passiveHealthEnabled {
+		return
+	}
+	b.consecutivePassiveFailures++
+	if int(b.consecutivePassiveFailures) < b.passiveFailureThreshold {
+		return
+	}
+	b.passiveEjected = true
+	b.passiveEjectedAt = time.Now()
+	b.CircuitState = CircuitOpen
+	b.CircuitOpenedAt = b.passiveEjectedAt
+	b.halfOpenProbeInFlight = false
+}
+
+func (b *Backend) RecordPassiveSuccess() {
+	b.circuitMux.Lock()
+	defer b.circuitMux.Unlock()
+	if b.passiveHealthEnabled {
+		b.consecutivePassiveFailures = 0
+	}
+}
+
 func (b *Backend) RecordRequest() {
 	b.TotalRequests.Add(1)
 }
@@ -129,6 +180,8 @@ func (b *Backend) RecordHandshakeSuccess() {
 
 func (b *Backend) recordSuccessLocked(resetTunnelDrops bool) {
 	b.consecutiveFailures = 0
+	b.consecutivePassiveFailures = 0
+	b.passiveEjected = false
 	if resetTunnelDrops {
 		b.consecutiveTunnelDrops = 0
 	}
@@ -177,7 +230,11 @@ func (b *Backend) AllowRequestWithProbe() (bool, bool) {
 	b.circuitMux.Lock()
 	defer b.circuitMux.Unlock()
 	if b.CircuitState == CircuitOpen {
-		if time.Since(b.CircuitOpenedAt) >= b.CircuitCooldown {
+		cooldown, openedAt := b.CircuitCooldown, b.CircuitOpenedAt
+		if b.passiveEjected {
+			cooldown, openedAt = b.passiveEjectionCooldown, b.passiveEjectedAt
+		}
+		if time.Since(openedAt) >= cooldown {
 			b.CircuitState = CircuitHalfOpen
 			b.halfOpenProbeInFlight = true
 			return true, true
@@ -214,7 +271,11 @@ func (b *Backend) CircuitAvailable() bool {
 	case CircuitClosed:
 		return true
 	case CircuitOpen:
-		return time.Since(b.CircuitOpenedAt) >= b.CircuitCooldown
+		cooldown, openedAt := b.CircuitCooldown, b.CircuitOpenedAt
+		if b.passiveEjected {
+			cooldown, openedAt = b.passiveEjectionCooldown, b.passiveEjectedAt
+		}
+		return time.Since(openedAt) >= cooldown
 	case CircuitHalfOpen:
 		return !b.halfOpenProbeInFlight
 	default:

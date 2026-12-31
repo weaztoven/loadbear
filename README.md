@@ -154,6 +154,9 @@ Durations accept Go duration strings such as `"10s"` or integer seconds. Default
 | `health.timeout` | duration | `2s` | Per-check HTTP client timeout. |
 | `health.healthy_threshold` | integer | `2` | Consecutive successful checks before restoring a down backend. |
 | `health.unhealthy_threshold` | integer | `2` | Consecutive failed checks before marking a backend down. Proxy errors also mark a backend down. |
+| `passive_health.enabled` | boolean | `false` | Enable passive ejection from consecutive live-traffic dial, timeout, and 5xx failures. Disabled by default for v0.4.x behavior compatibility. |
+| `passive_health.failure_threshold` | integer | `5` | Consecutive passive dial, timeout, or 5xx failures required to eject a backend. |
+| `passive_health.ejection_cooldown` | duration | `30s` | Time a passively ejected backend remains excluded before one half-open probe may be admitted. |
 | `proxy.max_idle_conns` | integer | `100` | Transport-wide idle connection limit. |
 | `proxy.max_idle_conns_per_host` | integer | `50` | Per-host idle connection limit. |
 | `proxy.idle_conn_timeout` | duration | `90s` | Idle transport connection timeout. |
@@ -178,6 +181,8 @@ See [examples/config.example.yaml](examples/config.example.yaml) and [examples/c
 
 With the default empty `proxy.circuit_failure_statuses`, upstream 500, 502, and 503 responses contribute to the breaker-failure threshold but do not mark the backend unhealthy or trigger status-based retries. Listing a status opts that response into the retry rules described above. Transport errors mark the backend unhealthy and may be retried under the existing retry rules.
 
+Passive health is opt-in. When `passive_health.enabled` is true, consecutive live-traffic dial, timeout, and 5xx failures are counted independently of active health checks. At `failure_threshold`, the backend is ejected through the existing circuit/half-open primitive for `ejection_cooldown`; a successful half-open probe closes the ejection. Active health thresholds and health flags remain separate.
+
 ## Reloading configuration
 
 On Linux and macOS, send SIGHUP to reload and validate the config file used at startup:
@@ -193,6 +198,8 @@ docker kill --signal=HUP <container>
 ```
 
 The backend list (URLs and weights), selection strategy, and health-check settings (`health.path`, `health.interval`, `health.timeout`, `health.healthy_threshold`, and `health.unhealthy_threshold`) are reloaded. Backends with unchanged URLs keep their health flag, counters, and circuit-breaker state. If health settings change, loadbear cancels and waits for the old checker before starting a replacement; its per-backend consecutive check streaks reset, while each reused backend's health flag is preserved. An in-flight check canceled during this replacement is not recorded as a failure. In-flight proxy requests to removed backends are allowed to finish. Invalid configuration is rejected and the old settings remain active; bursts of SIGHUP are coalesced.
+
+The `passive_health` block is reloaded for unchanged and newly created backends. Enabling or changing the block updates passive thresholds and cooldowns without replacing backend objects; disabling it clears passive ejection state while preserving active health state.
 
 All other settings are startup-only and require a restart, including proxy/admin listen addresses, proxy timeouts and retry/circuit-breaker settings (including `proxy.circuit_failure_statuses`), rate limiting, and logging. SIGHUP reload is not available on Windows.
 

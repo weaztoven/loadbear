@@ -68,6 +68,39 @@ func newReloadTestManager(t *testing.T, cfg *config.Config, logger *slog.Logger)
 	return manager, handler, checker
 }
 
+func TestPassiveHealthReloadUpdatesUnchangedBackendSettings(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	initial := reloadTestConfig("round_robin", server)
+	initial.PassiveHealth.Enabled = true
+	initial.PassiveHealth.FailureThreshold = 5
+	initial.PassiveHealth.EjectionCooldown = config.YAMLDuration(time.Second)
+	manager, handler, _ := newReloadTestManager(t, initial, nil)
+	original := handler.CurrentBackends()[0]
+
+	updated := reloadTestConfig("round_robin", server)
+	updated.PassiveHealth.Enabled = true
+	updated.PassiveHealth.FailureThreshold = 2
+	updated.PassiveHealth.EjectionCooldown = config.YAMLDuration(time.Millisecond)
+	if err := manager.Reload(updated); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := handler.CurrentBackends()[0]
+	if reloaded != original {
+		t.Fatal("passive health reload replaced an unchanged backend")
+	}
+	reloaded.RecordPassiveFailure()
+	if reloaded.GetCircuitState() != backend.CircuitClosed {
+		t.Fatal("first passive failure opened circuit before updated threshold")
+	}
+	reloaded.RecordPassiveFailure()
+	if reloaded.GetCircuitState() != backend.CircuitOpen {
+		t.Fatalf("circuit state after updated passive threshold = %s; want open", reloaded.GetCircuitState())
+	}
+}
+
 func TestReloadAddsRemovesAndPreservesUnchangedBackendState(t *testing.T) {
 	servers := make([]*httptest.Server, 4)
 	for i := range servers {

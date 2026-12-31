@@ -120,6 +120,8 @@ func TestConfigValidation(t *testing.T) {
 		{name: "health timeout", change: func(c *Config) { c.Health.Timeout = YAMLDuration(0) }, wantField: "health.timeout"},
 		{name: "healthy threshold", change: func(c *Config) { c.Health.HealthyThreshold = 0 }, wantField: "health.healthy_threshold"},
 		{name: "unhealthy threshold", change: func(c *Config) { c.Health.UnhealthyThreshold = 0 }, wantField: "health.unhealthy_threshold"},
+		{name: "passive failure threshold", change: func(c *Config) { c.PassiveHealth.FailureThreshold = 0 }, wantField: "passive_health.failure_threshold"},
+		{name: "passive ejection cooldown", change: func(c *Config) { c.PassiveHealth.EjectionCooldown = YAMLDuration(0) }, wantField: "passive_health.ejection_cooldown"},
 		{name: "idle connection timeout", change: func(c *Config) { c.Proxy.IdleConnTimeout = YAMLDuration(0) }, wantField: "proxy.idle_conn_timeout"},
 		{name: "response header timeout", change: func(c *Config) { c.Proxy.ResponseHeaderTimeout = YAMLDuration(0) }, wantField: "proxy.response_header_timeout"},
 		{name: "TLS handshake timeout", change: func(c *Config) { c.Proxy.TLSHandshakeTimeout = YAMLDuration(0) }, wantField: "proxy.tls_handshake_timeout"},
@@ -224,6 +226,9 @@ func TestLoadDefaultsAndEnvironmentOverrides(t *testing.T) {
 	defaults := DefaultConfig()
 	if cfg.AdminListen != defaults.AdminListen || cfg.LogFormat != defaults.LogFormat ||
 		cfg.Strategy != defaults.Strategy || cfg.Health.Path != defaults.Health.Path ||
+		cfg.PassiveHealth.Enabled != false ||
+		cfg.PassiveHealth.FailureThreshold != 5 ||
+		cfg.PassiveHealth.EjectionCooldown.Duration() != 30*time.Second ||
 		cfg.Proxy.MaxIdleConns != defaults.Proxy.MaxIdleConns ||
 		cfg.Proxy.RetryMaxAttempts != defaults.Proxy.RetryMaxAttempts ||
 		cfg.RateLimit.Burst != defaults.RateLimit.Burst ||

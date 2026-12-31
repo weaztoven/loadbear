@@ -176,6 +176,13 @@ func (p *reverseProxyBufferPool) Put(buffer []byte) {
 }
 
 func NewHandler(cfg *config.Config, logger *slog.Logger, strategy balancer.Strategy, backends []*backend.Backend, metricsCollector *metrics.Metrics) *Handler {
+	for _, b := range backends {
+		if b != nil {
+			b.ConfigurePassiveHealth(cfg.PassiveHealth.Enabled,
+				cfg.PassiveHealth.FailureThreshold,
+				cfg.PassiveHealth.EjectionCooldown.Duration())
+		}
+	}
 	transport := &http.Transport{
 		Proxy: http.ProxyFromEnvironment,
 		DialContext: (&net.Dialer{
@@ -461,7 +468,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if errors.Is(err, errResponseRetryHandled) {
 				return
 			}
-			current.SetHealthy(false)
+			if isPassiveDialOrTimeoutError(err) {
+				current.RecordPassiveFailure()
+			}
+			if !h.config.PassiveHealth.Enabled {
+				current.SetHealthy(false)
+			}
 			current.RecordFailure()
 			probeResolved = true
 			if !isUpgradeRequest(r) && retryableMethod(r.Method) && requestBodyReplayable(r) &&
@@ -519,6 +531,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			configuredFailure := h.isCircuitFailureStatus(resp.StatusCode)
 			failureStatus := resp.StatusCode >= http.StatusInternalServerError || configuredFailure
 			if failureStatus {
+				current.RecordPassiveFailure()
 				if configuredFailure && !isUpgradeRequest(r) && retryableMethod(r.Method) &&
 					requestBodyReplayable(r) && !response.wroteHeader() &&
 					attempt < h.config.Proxy.RetryMaxAttempts {
@@ -552,6 +565,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					h.metrics.RecordObservation(resp.StatusCode, time.Since(start), true)
 				}
 			} else {
+				current.RecordPassiveSuccess()
 				if resp.StatusCode == http.StatusSwitchingProtocols && isUpgradeRequest(r) &&
 					h.config.Proxy.CircuitCountTunnelErrors {
 					current.RecordHandshakeSuccess()
@@ -860,6 +874,14 @@ func joinURLPath(base, target string) string {
 func isTimeoutError(err error) bool {
 	var netErr net.Error
 	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+func isPassiveDialOrTimeoutError(err error) bool {
+	if isTimeoutError(err) {
+		return true
+	}
+	var opErr *net.OpError
+	return errors.As(err, &opErr) && strings.EqualFold(opErr.Op, "dial")
 }
 
 func (h *Handler) MetricsText() string {

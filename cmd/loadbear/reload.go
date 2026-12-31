@@ -87,12 +87,18 @@ func (m *reloadManager) Reload(updated *config.Config) error {
 		if current, ok := existing[candidate.URL.String()]; ok {
 			newBackends = append(newBackends, current)
 			weightUpdates[current] = item.Weight
+			current.ConfigurePassiveHealth(updated.PassiveHealth.Enabled,
+				updated.PassiveHealth.FailureThreshold,
+				updated.PassiveHealth.EjectionCooldown.Duration())
 			delete(existing, candidate.URL.String())
 			unchanged++
 			continue
 		}
 		candidate.CircuitFailureThreshold = m.circuitFailureThreshold
 		candidate.CircuitCooldown = m.circuitCooldown
+		candidate.ConfigurePassiveHealth(updated.PassiveHealth.Enabled,
+			updated.PassiveHealth.FailureThreshold,
+			updated.PassiveHealth.EjectionCooldown.Duration())
 		newBackends = append(newBackends, candidate)
 	}
 	added := len(newBackends) - unchanged

@@ -540,6 +540,96 @@ func TestTerminalUpstreamErrorCountsOneBackendFailure(t *testing.T) {
 	}
 }
 
+func TestPassiveHealthFiveHundredThresholdUsesHalfOpenProbe(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer server.Close()
+	cfg := testConfig()
+	cfg.PassiveHealth.Enabled = true
+	cfg.PassiveHealth.FailureThreshold = 2
+	cfg.PassiveHealth.EjectionCooldown = config.YAMLDuration(time.Millisecond)
+	cfg.Proxy.RetryMaxAttempts = 1
+	h, backends := testHandler(t, cfg, server)
+
+	first := perform(h, http.MethodGet, make(http.Header))
+	second := perform(h, http.MethodGet, make(http.Header))
+	if first.Code != http.StatusInternalServerError || second.Code != http.StatusInternalServerError {
+		t.Fatalf("5xx responses = %d, %d; want 500, 500", first.Code, second.Code)
+	}
+	if backends[0].GetCircuitState() != backend.CircuitOpen {
+		t.Fatalf("circuit state after passive threshold = %s; want open", backends[0].GetCircuitState())
+	}
+
+	deadline := time.NewTimer(time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for !backends[0].CircuitAvailable() {
+		select {
+		case <-ticker.C:
+		case <-deadline.C:
+			t.Fatal("passive ejection did not become circuit-available after cooldown")
+		}
+	}
+	allowed, probe := backends[0].AllowRequestWithProbe()
+	if !allowed || !probe {
+		t.Fatalf("passive half-open admission = allowed %v, probe %v; want true, true", allowed, probe)
+	}
+	backends[0].RecordSuccess()
+	if backends[0].GetCircuitState() != backend.CircuitClosed {
+		t.Fatalf("passive probe success state = %s; want closed", backends[0].GetCircuitState())
+	}
+}
+
+func TestPassiveHealthTimeoutThresholdEjectsBackend(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	cfg := testConfig()
+	cfg.PassiveHealth.Enabled = true
+	cfg.PassiveHealth.FailureThreshold = 2
+	cfg.PassiveHealth.EjectionCooldown = config.YAMLDuration(time.Second)
+	cfg.Proxy.ResponseHeaderTimeout = config.YAMLDuration(10 * time.Millisecond)
+	cfg.Proxy.RetryMaxAttempts = 1
+	h, backends := testHandler(t, cfg, server)
+
+	for i := range 2 {
+		res := perform(h, http.MethodGet, make(http.Header))
+		if res.Code != http.StatusGatewayTimeout {
+			t.Fatalf("timeout response %d = %d; want 504", i+1, res.Code)
+		}
+	}
+	if backends[0].GetCircuitState() != backend.CircuitOpen {
+		t.Fatalf("circuit state after passive timeout failures = %s; want open", backends[0].GetCircuitState())
+	}
+}
+
+func TestPassiveHealthDialFailureThresholdEjectsBackend(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	server.Close()
+	cfg := testConfig()
+	cfg.PassiveHealth.Enabled = true
+	cfg.PassiveHealth.FailureThreshold = 2
+	cfg.PassiveHealth.EjectionCooldown = config.YAMLDuration(time.Second)
+	cfg.Proxy.RetryMaxAttempts = 1
+	h, backends := testHandler(t, cfg, server)
+
+	if res := perform(h, http.MethodGet, make(http.Header)); res.Code != http.StatusBadGateway {
+		t.Fatalf("first dial failure status = %d; want 502", res.Code)
+	}
+	if res := perform(h, http.MethodGet, make(http.Header)); res.Code != http.StatusBadGateway {
+		t.Fatalf("second dial failure status = %d; want 502", res.Code)
+	}
+	if backends[0].GetCircuitState() != backend.CircuitOpen {
+		t.Fatalf("circuit state after dial failures = %s; want open", backends[0].GetCircuitState())
+	}
+	if !backends[0].IsHealthy() {
+		t.Fatal("passive-health mode marked backend unhealthy outside active health state")
+	}
+}
+
 func TestRetryAfterAcceptedConnectionClosesBeforeHeaders(t *testing.T) {
 	closeBeforeHeaders := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		conn, _, err := w.(http.Hijacker).Hijack()

@@ -58,6 +58,12 @@ type HealthConfig struct {
 	UnhealthyThreshold int          `yaml:"unhealthy_threshold"`
 }
 
+type PassiveHealthConfig struct {
+	Enabled          bool         `yaml:"enabled"`
+	FailureThreshold int          `yaml:"failure_threshold"`
+	EjectionCooldown YAMLDuration `yaml:"ejection_cooldown"`
+}
+
 type ProxyConfig struct {
 	MaxIdleConns             int          `yaml:"max_idle_conns"`
 	MaxIdleConnsPerHost      int          `yaml:"max_idle_conns_per_host"`
@@ -91,17 +97,18 @@ type AdminConfig struct {
 }
 
 type Config struct {
-	Listen      string          `yaml:"listen"`
-	AdminListen string          `yaml:"admin_listen"`
-	Admin       AdminConfig     `yaml:"admin"`
-	LogLevel    string          `yaml:"log_level"`
-	LogFormat   string          `yaml:"log_format"`
-	Strategy    string          `yaml:"strategy"`
-	Backends    []BackendConfig `yaml:"backends"`
-	Health      HealthConfig    `yaml:"health"`
-	Proxy       ProxyConfig     `yaml:"proxy"`
-	RateLimit   RateLimitConfig `yaml:"rate_limit"`
-	Shutdown    ShutdownConfig  `yaml:"shutdown"`
+	Listen        string              `yaml:"listen"`
+	AdminListen   string              `yaml:"admin_listen"`
+	Admin         AdminConfig         `yaml:"admin"`
+	LogLevel      string              `yaml:"log_level"`
+	LogFormat     string              `yaml:"log_format"`
+	Strategy      string              `yaml:"strategy"`
+	Backends      []BackendConfig     `yaml:"backends"`
+	Health        HealthConfig        `yaml:"health"`
+	PassiveHealth PassiveHealthConfig `yaml:"passive_health"`
+	Proxy         ProxyConfig         `yaml:"proxy"`
+	RateLimit     RateLimitConfig     `yaml:"rate_limit"`
+	Shutdown      ShutdownConfig      `yaml:"shutdown"`
 }
 
 func DefaultConfig() Config {
@@ -118,6 +125,11 @@ func DefaultConfig() Config {
 			Timeout:            YAMLDuration(2 * time.Second),
 			HealthyThreshold:   2,
 			UnhealthyThreshold: 2,
+		},
+		PassiveHealth: PassiveHealthConfig{
+			Enabled:          false,
+			FailureThreshold: 5,
+			EjectionCooldown: YAMLDuration(30 * time.Second),
 		},
 		Proxy: ProxyConfig{
 			MaxIdleConns:            100,
@@ -231,6 +243,12 @@ func (c *Config) Validate() error {
 	}
 	if c.Health.UnhealthyThreshold <= 0 {
 		return errors.New("health.unhealthy_threshold must be positive")
+	}
+	if c.PassiveHealth.FailureThreshold <= 0 {
+		return errors.New("passive_health.failure_threshold must be positive")
+	}
+	if c.PassiveHealth.EjectionCooldown.Duration() <= 0 {
+		return errors.New("passive_health.ejection_cooldown must be positive")
 	}
 	if c.Proxy.IdleConnTimeout.Duration() <= 0 {
 		return errors.New("proxy.idle_conn_timeout must be positive")

@@ -57,6 +57,9 @@ func main() {
 		}
 		parsed.CircuitFailureThreshold = cfg.Proxy.CircuitFailureThreshold
 		parsed.CircuitCooldown = cfg.Proxy.CircuitCooldown.Duration()
+		parsed.ConfigurePassiveHealth(cfg.PassiveHealth.Enabled,
+			cfg.PassiveHealth.FailureThreshold,
+			cfg.PassiveHealth.EjectionCooldown.Duration())
 		backends = append(backends, parsed)
 	}
 	strategy, err := balancer.New(cfg.Strategy)

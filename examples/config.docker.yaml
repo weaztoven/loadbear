@@ -19,6 +19,11 @@ health:
   healthy_threshold: 2
   unhealthy_threshold: 2
 
+passive_health:
+  enabled: false
+  failure_threshold: 5
+  ejection_cooldown: "30s"
+
 proxy:
   max_idle_conns: 100
   max_idle_conns_per_host: 50

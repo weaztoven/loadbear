@@ -5,11 +5,12 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.4] - 2026-12-31
 
 ### Added
 - Added `weighted_round_robin` as an alias for `smooth_weighted_round_robin`.
 - Added strategy benchmarks and trusted-`X-Forwarded-For` IP-hash coverage.
+- Added opt-in `passive_health` ejection for consecutive live dial, timeout, and 5xx failures.
 
 ### Changed
 - Centralized balancing strategy name validation for configuration and runtime construction.

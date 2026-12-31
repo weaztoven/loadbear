@@ -141,6 +141,51 @@ func TestHalfOpenAllowsOnlyOneConcurrentProbe(t *testing.T) {
 	}
 }
 
+func TestPassiveHealthEjectionAndHalfOpen(t *testing.T) {
+	b, err := New("http://127.0.0.1:8080", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.ConfigurePassiveHealth(true, 2, time.Millisecond)
+
+	b.RecordPassiveFailure()
+	if b.GetCircuitState() != CircuitClosed {
+		t.Fatalf("circuit state after one passive failure = %s; want closed", b.GetCircuitState())
+	}
+	b.RecordPassiveSuccess()
+	b.RecordPassiveFailure()
+	if b.GetCircuitState() != CircuitClosed {
+		t.Fatalf("success did not reset passive failure streak")
+	}
+	b.RecordPassiveFailure()
+	b.RecordPassiveFailure()
+	if b.GetCircuitState() != CircuitOpen {
+		t.Fatalf("circuit state after threshold = %s; want open", b.GetCircuitState())
+	}
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
+	for !b.CircuitAvailable() {
+		select {
+		case <-ticker.C:
+		case <-timer.C:
+			t.Fatal("passively ejected backend did not become circuit-available after cooldown")
+		}
+	}
+	if !b.CircuitAvailable() {
+		t.Fatal("passively ejected backend did not become circuit-available after cooldown")
+	}
+	allowed, probe := b.AllowRequestWithProbe()
+	if !allowed || !probe {
+		t.Fatalf("half-open admission = allowed %v, probe %v; want true, true", allowed, probe)
+	}
+	b.RecordSuccess()
+	if b.GetCircuitState() != CircuitClosed {
+		t.Fatalf("successful half-open probe state = %s; want closed", b.GetCircuitState())
+	}
+}
+
 func TestExport(t *testing.T) {
 	b, err := New("http://127.0.0.1:8080", 4)
 	if err != nil {
