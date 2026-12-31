@@ -1189,6 +1189,64 @@ func TestHeaderAndURLHelpers(t *testing.T) {
 	}
 }
 
+func TestIPHashUsesOnlyTrustedForwardedClientIP(t *testing.T) {
+	var servers []*httptest.Server
+	for i := range 3 {
+		index := i
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprintf(w, "%d", index)
+		}))
+		defer server.Close()
+		servers = append(servers, server)
+	}
+
+	cfg := testConfig()
+	cfg.Strategy = "ip_hash"
+	cfg.RateLimit.TrustedProxies = []string{"192.0.2.0/24"}
+	h, backends := testHandler(t, cfg, servers...)
+
+	req := httptest.NewRequest(http.MethodGet, "http://proxy.test/", nil)
+	req.RemoteAddr = "192.0.2.10:1234"
+	req.Header.Set("X-Forwarded-For", "198.51.100.8")
+	res := httptest.NewRecorder()
+	h.ServeHTTP(res, req)
+
+	expected := (&balancer.IPHash{}).Select(backends, &http.Request{
+		Header:     make(http.Header),
+		RemoteAddr: "198.51.100.8",
+	})
+	expectedIndex := -1
+	for i, candidate := range backends {
+		if candidate == expected {
+			expectedIndex = i
+			break
+		}
+	}
+	if res.Code != http.StatusOK || res.Body.String() != strconv.Itoa(expectedIndex) {
+		t.Fatalf("trusted XFF IP hash = status %d body %q; want backend %d", res.Code, res.Body.String(), expectedIndex)
+	}
+
+	cfg.RateLimit.TrustedProxies = nil
+	h, backends = testHandler(t, cfg, servers...)
+	req.Header.Set("X-Forwarded-For", "203.0.113.99")
+	res = httptest.NewRecorder()
+	h.ServeHTTP(res, req)
+	expected = (&balancer.IPHash{}).Select(backends, &http.Request{
+		Header:     make(http.Header),
+		RemoteAddr: "192.0.2.10",
+	})
+	expectedIndex = -1
+	for i, candidate := range backends {
+		if candidate == expected {
+			expectedIndex = i
+			break
+		}
+	}
+	if res.Code != http.StatusOK || res.Body.String() != strconv.Itoa(expectedIndex) {
+		t.Fatalf("untrusted XFF IP hash = status %d body %q; want direct-peer backend %d", res.Code, res.Body.String(), expectedIndex)
+	}
+}
+
 func TestClientIPAndRequestIDHelpers(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "http://proxy.test/", nil)
 	req.RemoteAddr = "192.0.2.3:1234"

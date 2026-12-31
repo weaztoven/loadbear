@@ -149,6 +149,10 @@ func TestConfigValidation(t *testing.T) {
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("valid config rejected: %v", err)
 	}
+	valid.Strategy = "weighted_round_robin"
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("weighted_round_robin alias rejected: %v", err)
+	}
 }
 
 func TestCircuitFailureStatusesValidation(t *testing.T) {

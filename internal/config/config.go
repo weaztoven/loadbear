@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/weaztoven/loadbear/internal/balancer"
 	"gopkg.in/yaml.v3"
 )
 
@@ -183,14 +184,8 @@ func (c *Config) Validate() error {
 	if c.Strategy == "" {
 		return errors.New("strategy is required")
 	}
-	validStrategies := map[string]struct{}{
-		"round_robin":                 {},
-		"smooth_weighted_round_robin": {},
-		"least_connections":           {},
-		"ip_hash":                     {},
-	}
-	if _, ok := validStrategies[strings.ToLower(c.Strategy)]; !ok {
-		return fmt.Errorf("strategy %q is unknown; valid values are round_robin, smooth_weighted_round_robin, least_connections, ip_hash", c.Strategy)
+	if err := balancer.ValidateName(c.Strategy); err != nil {
+		return err
 	}
 	if len(c.Backends) == 0 {
 		return errors.New("backends must not be empty")

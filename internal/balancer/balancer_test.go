@@ -218,25 +218,111 @@ func TestIPHashConsistencyAndUnhealthySkipping(t *testing.T) {
 }
 
 func TestStrategyFactory(t *testing.T) {
-	for _, name := range []string{"", "round_robin", "smooth_weighted_round_robin", "least_connections", "ip_hash"} {
+	for _, name := range []string{"", "round_robin", "smooth_weighted_round_robin", "weighted_round_robin", "least_connections", "ip_hash"} {
 		if _, err := New(name); err != nil {
 			t.Errorf("New(%q): %v", name, err)
 		}
 	}
+	weighted, err := New("weighted_round_robin")
+	if err != nil {
+		t.Fatalf("New(weighted_round_robin): %v", err)
+	}
+	if _, ok := weighted.(*SmoothWeightedRoundRobin); !ok {
+		t.Fatalf("weighted_round_robin alias type = %T; want *SmoothWeightedRoundRobin", weighted)
+	}
 	if strategy, err := New("unknown"); err == nil || strategy != nil {
 		t.Fatalf("New unknown strategy = %v, %v", strategy, err)
+	}
+	if err := ValidateName("weighted_round_robin"); err != nil {
+		t.Fatalf("ValidateName(weighted_round_robin): %v", err)
+	}
+	if err := ValidateName("least_used"); err == nil {
+		t.Fatal("ValidateName(least_used) accepted unknown strategy")
+	}
+}
+
+func TestConcurrentDistribution(t *testing.T) {
+	backends := []*backend.Backend{
+		mustBackend(t, "http://127.0.0.1:8081", 1),
+		mustBackend(t, "http://127.0.0.1:8082", 1),
+		mustBackend(t, "http://127.0.0.1:8083", 1),
+	}
+	for _, test := range []struct {
+		name                string
+		strategy            Strategy
+		requireDistribution bool
+	}{
+		{name: "round_robin", strategy: &RoundRobin{}, requireDistribution: true},
+		{name: "smooth_weighted_round_robin", strategy: &SmoothWeightedRoundRobin{}, requireDistribution: true},
+		{name: "weighted_round_robin", strategy: &SmoothWeightedRoundRobin{}, requireDistribution: true},
+		{name: "least_connections", strategy: &LeastConnections{}},
+		{name: "ip_hash", strategy: &IPHash{}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			counts := make([]atomic.Int32, len(backends))
+			request := &http.Request{Header: make(http.Header), RemoteAddr: "198.51.100.10:1234"}
+			var wg sync.WaitGroup
+			for range 300 {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					selected := test.strategy.Select(backends, request)
+					if selected == nil {
+						t.Error("concurrent selection returned no backend")
+						return
+					}
+					for i, candidate := range backends {
+						if selected == candidate {
+							counts[i].Add(1)
+							return
+						}
+					}
+				}()
+			}
+			wg.Wait()
+			total := int32(0)
+			for i := range counts {
+				if test.requireDistribution && counts[i].Load() == 0 {
+					t.Errorf("backend %d received no concurrent selections", i)
+				}
+				total += counts[i].Load()
+			}
+			if total != 300 {
+				t.Errorf("concurrent selections = %d; want 300", total)
+			}
+		})
+	}
+}
+
+func benchmarkStrategy(b *testing.B, strategy Strategy) {
+	backends := []*backend.Backend{
+		mustBackend(b, "http://127.0.0.1:8081", 1),
+		mustBackend(b, "http://127.0.0.1:8082", 2),
+		mustBackend(b, "http://127.0.0.1:8083", 3),
+	}
+	request := &http.Request{Header: make(http.Header), RemoteAddr: "198.51.100.10:1234"}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = strategy.Select(backends, request)
 	}
 }
 
 func BenchmarkRoundRobinSelect(b *testing.B) {
-	backends := []*backend.Backend{
-		mustBackend(b, "http://127.0.0.1:8081", 1),
-		mustBackend(b, "http://127.0.0.1:8082", 1),
-		mustBackend(b, "http://127.0.0.1:8083", 1),
-	}
-	s := &RoundRobin{}
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		_ = s.Select(backends, &http.Request{})
-	}
+	benchmarkStrategy(b, &RoundRobin{})
+}
+
+func BenchmarkSmoothWeightedRoundRobinSelect(b *testing.B) {
+	benchmarkStrategy(b, &SmoothWeightedRoundRobin{})
+}
+
+func BenchmarkWeightedRoundRobinAliasSelect(b *testing.B) {
+	benchmarkStrategy(b, &SmoothWeightedRoundRobin{})
+}
+
+func BenchmarkLeastConnectionsSelect(b *testing.B) {
+	benchmarkStrategy(b, &LeastConnections{})
+}
+
+func BenchmarkIPHashSelect(b *testing.B) {
+	benchmarkStrategy(b, &IPHash{})
 }

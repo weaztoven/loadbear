@@ -145,7 +145,7 @@ Durations accept Go duration strings such as `"10s"` or integer seconds. Default
 | `admin.pprof` | boolean | `false` | Register Go runtime profiling handlers on the admin listener only. Keep the admin listener private or loopback-bound. |
 | `log_level` | string | `info` | Log verbosity: `debug`, `info`, `warn`, or `error`. Overridden by `LOADBEAR_LOG_LEVEL`. |
 | `log_format` | string | `json` | `json` selects JSON logging; other values use text logging. |
-| `strategy` | string | `round_robin` | Backend selection: `round_robin`, `smooth_weighted_round_robin`, `least_connections`, or `ip_hash`. |
+| `strategy` | string | `round_robin` | Backend selection: `round_robin`, `smooth_weighted_round_robin`, `weighted_round_robin` (alias), `least_connections`, or `ip_hash`. |
 | `backends` | list | required | Backend list. |
 | `backends[].url` | URL string | required | Backend HTTP(S) base URL. |
 | `backends[].weight` | integer | required | Positive backend weight; used by smooth weighted round robin. |
@@ -206,6 +206,7 @@ On SIGINT or SIGTERM, loadbear stops accepting new work and allows regular HTTP 
 |---|---|---:|---|
 | `round_robin` | Cycles across currently eligible backends. | No | No |
 | `smooth_weighted_round_robin` | Smoothly distributes selections in proportion to backend weights. | Yes | No |
+| `weighted_round_robin` | Alias of `smooth_weighted_round_robin`; uses backend weights. | Yes | No |
 | `least_connections` | Selects the eligible backend with the fewest active proxied connections. | No | No |
 | `ip_hash` | Hashes the client IP to select an eligible backend. | No | Yes, for a stable backend list |
 

@@ -163,13 +163,32 @@ func New(name string) (Strategy, error) {
 	switch name {
 	case "", "round_robin":
 		return &RoundRobin{}, nil
-	case "smooth_weighted_round_robin":
+	case "smooth_weighted_round_robin", "weighted_round_robin":
 		return &SmoothWeightedRoundRobin{}, nil
 	case "least_connections":
 		return &LeastConnections{}, nil
 	case "ip_hash":
 		return &IPHash{}, nil
 	default:
-		return nil, fmt.Errorf("unknown strategy %q", name)
+		return nil, fmt.Errorf("unknown strategy %q; valid values are round_robin, smooth_weighted_round_robin, weighted_round_robin, least_connections, ip_hash", name)
+	}
+}
+
+func ValidNames() []string {
+	return []string{
+		"round_robin",
+		"smooth_weighted_round_robin",
+		"weighted_round_robin",
+		"least_connections",
+		"ip_hash",
+	}
+}
+
+func ValidateName(name string) error {
+	switch name {
+	case "round_robin", "smooth_weighted_round_robin", "weighted_round_robin", "least_connections", "ip_hash":
+		return nil
+	default:
+		return fmt.Errorf("unknown strategy %q; valid values are round_robin, smooth_weighted_round_robin, weighted_round_robin, least_connections, ip_hash", name)
 	}
 }

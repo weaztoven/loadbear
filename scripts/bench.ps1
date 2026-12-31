@@ -172,6 +172,7 @@ try {
     Run-Scenario "proxy-one-backend" 1 "round_robin" $false
     Run-Scenario "proxy-three-round-robin" 3 "round_robin" $false
     Run-Scenario "proxy-three-smooth-weighted-round-robin" 3 "smooth_weighted_round_robin" $false
+    Run-Scenario "proxy-three-weighted-round-robin-alias" 3 "weighted_round_robin" $false
     Run-Scenario "proxy-three-least-connections" 3 "least_connections" $false
     Run-Scenario "proxy-three-ip-hash" 3 "ip_hash" $false
 } finally {
