@@ -8,16 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Added host/path per-route backend pools with exact, wildcard, and catch-all matching, route-specific strategies, and route metrics.
+- Added host/path per-route backend pools with exact, wildcard, and catch-all matching, route-specific strategies, and bounded route metrics.
+- Added optional `backends[].name` and top-level `routes` configuration keys; configurations without routes retain the v0.6.1 default-pool behavior unchanged.
 
-### Changed
-- Added optional `backends[].name`, `balancing.strategy`, and top-level `routes`; configurations without routes remain identical to v0.6.1 behavior.
-
-### Added
-- Added named backend pools, host/path routing, exact/wildcard/any-host precedence, longest-prefix matching, route-level balancing overrides, and route metrics.
-
-### Changed
-- Added optional `backends[].name`, `balancing.strategy`, and `routes` configuration. Configurations without routes retain the v0.6.1 default-pool behavior unchanged.
+## [0.6.1] - 2027-01-01
 
 ### Added
 - Added cipher-suite labels to successful TLS handshake metrics using stdlib IANA cipher names.
@@ -25,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - TLS certificate and key paths are now checked for existence and readability during config load and reload validation.
 - TLS handshake failure metrics now expose a bounded `version` label; cipher is not emitted for failures.
+
+### Fixed
+- TLS configuration validation errors now name the full key path, show the offending value, and state the fix (for example `proxy.tls.min_version: invalid "1.1", must be "1.2" or "1.3"`).
 
 ## [0.6.0] - 2027-01-01
 
