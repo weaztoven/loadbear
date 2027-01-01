@@ -177,6 +177,11 @@ Durations accept Go duration strings such as `"10s"` or integer seconds. Default
 | `proxy.circuit_cooldown` | duration | `30s` | Time an open circuit waits before allowing one half-open probe. |
 | `proxy.circuit_failure_statuses` | list of integers | `[]` | Adds statuses to the default rule that every upstream 5xx counts as a breaker failure; it does not replace that rule. Listed statuses may be retried only for eligible GET/HEAD/OPTIONS requests with an absent or replayable body when another backend is available and no response is committed. A 5xx always counts, even when this list is empty; 429 and 404 do not count unless listed. Response statuses do not mark a backend unhealthy. Startup-only. |
 | `proxy.circuit_count_tunnel_errors` | boolean | `false` | Opt in to breaker failures for upstream tunnel I/O errors only. Clean upstream closes, client closes, shutdown-forced closes, and unknown outcomes never count. Does not retry or mark a backend unhealthy; the 101 handshake remains a success. Startup-only. |
+| `proxy.tls.listen` | string | `""` | Optional HTTPS listener address, such as `127.0.0.1:8443`. Empty disables TLS termination. |
+| `proxy.tls.cert_file` | string | required with TLS listen | PEM certificate chain file reloaded from disk for each new TLS handshake. |
+| `proxy.tls.key_file` | string | required with TLS listen | PEM private-key file reloaded from disk for each new TLS handshake. |
+| `proxy.tls.min_version` | string | `"1.2"` | Minimum TLS version: `"1.2"` or `"1.3"`. |
+| `proxy.tls.redirect_http` | boolean | `false` | On a TLS-enabled deployment, make the plaintext `listen` listener return HTTP 308 redirects to the HTTPS listener. |
 | `rate_limit.enabled` | boolean | `true` | Enable per-client-IP request limiting. |
 | `rate_limit.rate` | number | `100` | Token refill rate per second. |
 | `rate_limit.burst` | integer | `200` | Maximum token bucket size. |
@@ -191,6 +196,24 @@ See [examples/config.example.yaml](examples/config.example.yaml) and [examples/c
 With the default empty `proxy.circuit_failure_statuses`, upstream 500, 502, and 503 responses contribute to the breaker-failure threshold but do not mark the backend unhealthy or trigger status-based retries. Listing a status opts that response into the retry rules described above. Transport errors mark the backend unhealthy and may be retried under the existing retry rules.
 
 Passive health is opt-in. When `passive_health.enabled` is true, consecutive live-traffic dial, timeout, and 5xx failures are counted independently of active health checks. At `failure_threshold`, the backend is ejected through the existing circuit/half-open primitive for `ejection_cooldown`; a successful half-open probe closes the ejection. Active health thresholds and health flags remain separate.
+
+## TLS termination
+
+TLS termination is disabled when `proxy.tls.listen` is empty, preserving the plaintext-only behavior. When enabled, the HTTPS listener advertises both `h2` and `http/1.1`; HTTP/2 is negotiated by compatible clients.
+
+```yaml
+proxy:
+  tls:
+    listen: "127.0.0.1:8443"
+    cert_file: "./certs/loadbear.pem"
+    key_file: "./certs/loadbear-key.pem"
+    min_version: "1.2"
+    redirect_http: true
+```
+
+With `redirect_http: true`, the existing `listen` listener answers HTTP 308 redirects. The redirect preserves the request host and path while selecting the configured HTTPS port; port `443` is omitted.
+
+The certificate and key are read from disk for every new handshake. Replace both files and send SIGHUP; existing connections remain valid and subsequent handshakes use the current files. The TLS block may be added or removed during reload, and the TLS listener starts or stops accordingly.
 
 ## Reloading configuration
 
@@ -300,6 +323,8 @@ Metrics reference:
 | `loadbear_circuit_state` | gauge | `backend` | Circuit state (`0` closed, `1` open, `2` half-open). |
 | `loadbear_passive_ejections_total` | counter | none | Passive backend ejections observed. |
 | `loadbear_passive_half_open_admissions_total` | counter | none | Passive half-open re-admissions observed. |
+| `loadbear_tls_handshakes_total` | counter | `version` (`tls1.2`, `tls1.3`) | Successful TLS handshakes by negotiated TLS version. |
+| `loadbear_tls_handshake_failures_total` | counter | none | Failed TLS handshakes. |
 | `loadbear_active_tunnels` | gauge | none | Current upgraded tunnels. |
 | `loadbear_backend_active_tunnels` | gauge | `backend` | Current upgraded tunnels per backend. |
 | `loadbear_tunnel_duration_seconds` | histogram | `le` | Completed upgraded-tunnel duration buckets, sum, and count. |

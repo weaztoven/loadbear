@@ -1,3 +1,5 @@
+# TLS-ready deployment: mount a certificate pair and set proxy.tls fields in config.docker.yaml.
+# To expose HTTPS, publish proxy.tls.listen on a localhost-only host port and keep the admin port private.
 services:
   fakebackend-1:
     build:

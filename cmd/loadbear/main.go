@@ -64,8 +64,17 @@ func main() {
 	adminMux := newAdminMux(cfg, handler)
 	proxyMux := http.NewServeMux()
 	proxyMux.Handle("/", recoverMiddleware(handler))
-	proxyServer := newProxyServer(cfg, proxyMux)
+	redirectHandler := newRedirectHTTPHandler(proxyMux)
+	redirectHandler.Configure(cfg.Proxy.TLS.Listen != "" && cfg.Proxy.TLS.RedirectHTTP, cfg.Proxy.TLS.Listen)
+	proxyServer := newProxyServer(cfg, redirectHandler)
 	adminServer := newAdminServer(cfg, adminMux)
+	tlsRuntime := newTLSRuntime(cfg.Proxy.TLS, proxyMux, metricsCollector, logger, cfg.Proxy.RequestTimeout.Duration())
+	if cfg.Proxy.TLS.Listen != "" {
+		if err := tlsRuntime.Start(cfg.Proxy.TLS); err != nil {
+			logger.Error("failed to start TLS listener", "listen", cfg.Proxy.TLS.Listen, "error", err)
+			os.Exit(1)
+		}
+	}
 	if cfg.Health.Path == "" {
 		cfg.Health.Path = "/health"
 	}
@@ -76,6 +85,8 @@ func main() {
 	reloadSignals, stopReloadSignal := registerReloadSignal()
 	defer stopReloadSignal()
 	reloader := newReloadManager(configPath, cfg, handler, healthChecker, logger)
+	reloader.tlsRuntime = tlsRuntime
+	reloader.redirectHandler = redirectHandler
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
@@ -95,7 +106,11 @@ func main() {
 		select {
 		case <-shutdownCtx.Done():
 			logger.Info("shutdown initiated")
-			shutdownServer(proxyServer, adminServer, handler, cfg.Shutdown.GracePeriod.Duration())
+			shutdownServers := []*http.Server{}
+			if tlsRuntime.Server() != nil {
+				shutdownServers = append(shutdownServers, tlsRuntime.Server())
+			}
+			shutdownServer(proxyServer, adminServer, handler, cfg.Shutdown.GracePeriod.Duration(), shutdownServers...)
 			logger.Info("goodbye")
 			reloader.StopHealthChecker()
 			handler.StopBackground()
@@ -188,7 +203,7 @@ func drainReloadSignals(signals <-chan os.Signal) {
 	}
 }
 
-func shutdownServer(proxyServer *http.Server, adminServer *http.Server, handler *proxy.Handler, grace time.Duration) {
+func shutdownServer(proxyServer *http.Server, adminServer *http.Server, handler *proxy.Handler, grace time.Duration, tlsServers ...*http.Server) {
 	ctx, cancel := context.WithTimeout(context.Background(), grace)
 	defer cancel()
 	if handler != nil {
@@ -196,9 +211,19 @@ func shutdownServer(proxyServer *http.Server, adminServer *http.Server, handler 
 	}
 	_ = proxyServer.Shutdown(ctx)
 	_ = adminServer.Shutdown(ctx)
+	for _, tlsServer := range tlsServers {
+		if tlsServer != nil {
+			_ = tlsServer.Shutdown(ctx)
+		}
+	}
 	if ctx.Err() != nil {
 		_ = proxyServer.Close()
 		_ = adminServer.Close()
+		for _, tlsServer := range tlsServers {
+			if tlsServer != nil {
+				_ = tlsServer.Close()
+			}
+		}
 	}
 	if handler != nil {
 		handler.Shutdown(ctx)

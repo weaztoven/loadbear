@@ -21,6 +21,8 @@ type reloadManager struct {
 	handler                 *proxy.Handler
 	healthChecker           *health.Checker
 	logger                  *slog.Logger
+	tlsRuntime              *tlsRuntime
+	redirectHandler         *redirectHTTPHandler
 }
 
 func newReloadManager(configPath string, cfg *config.Config, handler *proxy.Handler, checker *health.Checker, logger *slog.Logger) *reloadManager {
@@ -110,6 +112,16 @@ func (m *reloadManager) Reload(updated *config.Config) error {
 	m.handler.ReplaceBackendSet(newBackends, strategy, weightUpdates)
 	m.handler.ConfigureRequestTimeoutBudget(updated.Proxy.RequestTimeoutBudget.Duration())
 	m.handler.ConfigureConfig(updated)
+	if m.redirectHandler != nil {
+		m.redirectHandler.Configure(updated.Proxy.TLS.Listen != "" && updated.Proxy.TLS.RedirectHTTP,
+			updated.Proxy.TLS.Listen)
+	}
+	if m.tlsRuntime != nil {
+		if err := m.tlsRuntime.Reload(updated.Proxy.TLS); err != nil {
+			m.logger.Error("TLS configuration reload rejected", "error", err)
+			return err
+		}
+	}
 	if healthSettingsChanged {
 		m.healthChecker = health.New(newBackends, healthConfig.Path, healthConfig.Interval.Duration(),
 			healthConfig.Timeout.Duration(), healthConfig.HealthyThreshold, healthConfig.UnhealthyThreshold, m.logger)

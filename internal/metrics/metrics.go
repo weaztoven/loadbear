@@ -44,26 +44,28 @@ type BackendStatus struct {
 }
 
 type Metrics struct {
-	mu                 sync.Mutex
-	Backends           []*backend.Backend
-	requestCount       uint64
-	requestStatus      map[string]uint64
-	failureCount       uint64
-	rateLimitedCount   uint64
-	activeRequests     int64
-	retryAttempts      uint64
-	passiveEjections   uint64
-	passiveHalfOpen    uint64
-	latencyBuckets     []float64
-	latencyBucketCount []uint64
-	latencySum         float64
-	activeTunnels      int64
-	backendTunnels     map[*backend.Backend]int64
-	tunnelClosed       map[tunnelClosedKey]uint64
-	tunnelBuckets      []float64
-	tunnelBucketCount  []uint64
-	tunnelDurationSum  float64
-	tunnelDurationN    uint64
+	mu                   sync.Mutex
+	Backends             []*backend.Backend
+	requestCount         uint64
+	requestStatus        map[string]uint64
+	failureCount         uint64
+	rateLimitedCount     uint64
+	activeRequests       int64
+	retryAttempts        uint64
+	passiveEjections     uint64
+	passiveHalfOpen      uint64
+	tlsHandshakes        map[string]uint64
+	tlsHandshakeFailures uint64
+	latencyBuckets       []float64
+	latencyBucketCount   []uint64
+	latencySum           float64
+	activeTunnels        int64
+	backendTunnels       map[*backend.Backend]int64
+	tunnelClosed         map[tunnelClosedKey]uint64
+	tunnelBuckets        []float64
+	tunnelBucketCount    []uint64
+	tunnelDurationSum    float64
+	tunnelDurationN      uint64
 }
 
 func New(backends []*backend.Backend) *Metrics {
@@ -71,6 +73,7 @@ func New(backends []*backend.Backend) *Metrics {
 	return &Metrics{
 		Backends:           append([]*backend.Backend(nil), backends...),
 		requestStatus:      make(map[string]uint64),
+		tlsHandshakes:      make(map[string]uint64),
 		latencyBuckets:     buckets,
 		latencyBucketCount: make([]uint64, len(buckets)),
 		backendTunnels:     make(map[*backend.Backend]int64),
@@ -139,6 +142,22 @@ func (m *Metrics) RecordPassiveEjection() {
 func (m *Metrics) RecordPassiveHalfOpen() {
 	m.mu.Lock()
 	m.passiveHalfOpen++
+	m.mu.Unlock()
+}
+
+func (m *Metrics) RecordTLSHandshake(version uint16) {
+	label := "tls1.2"
+	if version >= 0x0304 {
+		label = "tls1.3"
+	}
+	m.mu.Lock()
+	m.tlsHandshakes[label]++
+	m.mu.Unlock()
+}
+
+func (m *Metrics) RecordTLSHandshakeFailure() {
+	m.mu.Lock()
+	m.tlsHandshakeFailures++
 	m.mu.Unlock()
 }
 
@@ -289,6 +308,14 @@ func (m *Metrics) PrometheusText() string {
 	b.WriteString("# HELP loadbear_passive_half_open_admissions_total Total number of passive half-open re-admissions.\n")
 	b.WriteString("# TYPE loadbear_passive_half_open_admissions_total counter\n")
 	fmt.Fprintf(&b, "loadbear_passive_half_open_admissions_total %d\n", m.passiveHalfOpen)
+	b.WriteString("# HELP loadbear_tls_handshakes_total Total number of successful TLS handshakes by TLS version.\n")
+	b.WriteString("# TYPE loadbear_tls_handshakes_total counter\n")
+	for _, version := range []string{"tls1.2", "tls1.3"} {
+		fmt.Fprintf(&b, "loadbear_tls_handshakes_total{version=\"%s\"} %d\n", version, m.tlsHandshakes[version])
+	}
+	b.WriteString("# HELP loadbear_tls_handshake_failures_total Total number of failed TLS handshakes.\n")
+	b.WriteString("# TYPE loadbear_tls_handshake_failures_total counter\n")
+	fmt.Fprintf(&b, "loadbear_tls_handshake_failures_total %d\n", m.tlsHandshakeFailures)
 	b.WriteString("# HELP loadbear_failures_total Total number of failing requests.\n")
 	b.WriteString("# TYPE loadbear_failures_total counter\n")
 	fmt.Fprintf(&b, "loadbear_failures_total %d\n", m.failureCount)

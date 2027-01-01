@@ -277,6 +277,23 @@ func TestStableBackendLabelsSurviveOrderAndReload(t *testing.T) {
 	}
 }
 
+func TestTLSHandshakeMetrics(t *testing.T) {
+	collector := metrics.New(nil)
+	collector.RecordTLSHandshake(0x0303)
+	collector.RecordTLSHandshake(0x0304)
+	collector.RecordTLSHandshakeFailure()
+	text := collector.PrometheusText()
+	for _, metric := range []string{
+		`loadbear_tls_handshakes_total{version="tls1.2"} 1`,
+		`loadbear_tls_handshakes_total{version="tls1.3"} 1`,
+		"loadbear_tls_handshake_failures_total 1",
+	} {
+		if !strings.Contains(text, metric) {
+			t.Errorf("TLS metrics missing %q:\n%s", metric, text)
+		}
+	}
+}
+
 func TestP4MetricsNamesAndCounters(t *testing.T) {
 	b, err := backend.New("http://127.0.0.1:8081", 1)
 	if err != nil {

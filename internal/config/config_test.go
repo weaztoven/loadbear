@@ -306,6 +306,91 @@ func TestYAMLDurationParsing(t *testing.T) {
 	}
 }
 
+func TestTLSConfigValidation(t *testing.T) {
+	tests := []struct {
+		name      string
+		change    func(*Config)
+		wantField string
+	}{
+		{
+			name: "missing cert",
+			change: func(c *Config) {
+				c.Proxy.TLS.Listen = "127.0.0.1:8443"
+				c.Proxy.TLS.KeyFile = "server.key"
+			},
+			wantField: "proxy.tls.cert_file",
+		},
+		{
+			name: "missing key",
+			change: func(c *Config) {
+				c.Proxy.TLS.Listen = "127.0.0.1:8443"
+				c.Proxy.TLS.CertFile = "server.crt"
+			},
+			wantField: "proxy.tls.key_file",
+		},
+		{
+			name: "invalid listen",
+			change: func(c *Config) {
+				c.Proxy.TLS.Listen = "8443"
+				c.Proxy.TLS.CertFile = "server.crt"
+				c.Proxy.TLS.KeyFile = "server.key"
+			},
+			wantField: "proxy.tls.listen",
+		},
+		{
+			name: "invalid min version",
+			change: func(c *Config) {
+				c.Proxy.TLS.MinVersion = "1.1"
+			},
+			wantField: "proxy.tls.min_version",
+		},
+		{
+			name: "listen conflict",
+			change: func(c *Config) {
+				c.Proxy.TLS.Listen = c.Listen
+				c.Proxy.TLS.CertFile = "server.crt"
+				c.Proxy.TLS.KeyFile = "server.key"
+			},
+			wantField: "proxy.tls.listen",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := validConfig()
+			test.change(&cfg)
+			err := cfg.Validate()
+			if err == nil || !strings.Contains(err.Error(), test.wantField) {
+				t.Fatalf("Validate() error = %v; want field %q", err, test.wantField)
+			}
+		})
+	}
+	cfg := validConfig()
+	cfg.Proxy.TLS.Listen = "127.0.0.1:8443"
+	cfg.Proxy.TLS.CertFile = "server.crt"
+	cfg.Proxy.TLS.KeyFile = "server.key"
+	cfg.Proxy.TLS.MinVersion = "1.3"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid TLS config rejected: %v", err)
+	}
+}
+
+func TestLoadTLSConfigAndDefaults(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tls.yaml")
+	data := []byte("backends:\n  - url: http://127.0.0.1:8081\n    weight: 1\nproxy:\n  tls:\n    listen: \"127.0.0.1:8443\"\n    cert_file: \"server.crt\"\n    key_file: \"server.key\"\n    redirect_http: true\n")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Proxy.TLS.MinVersion != "1.2" ||
+		!cfg.Proxy.TLS.RedirectHTTP ||
+		cfg.Proxy.TLS.Listen != "127.0.0.1:8443" {
+		t.Fatalf("TLS config not loaded: %+v", cfg.Proxy.TLS)
+	}
+}
+
 func TestLoadWithoutPathRequiresBackends(t *testing.T) {
 	t.Setenv("LOADBEAR_LISTEN", ":8080")
 	t.Setenv("LOADBEAR_LOG_LEVEL", "info")

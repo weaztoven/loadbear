@@ -120,6 +120,14 @@ type PassiveHealthConfig struct {
 	EjectionCooldown YAMLDuration `yaml:"ejection_cooldown"`
 }
 
+type TLSConfig struct {
+	Listen       string `yaml:"listen"`
+	CertFile     string `yaml:"cert_file"`
+	KeyFile      string `yaml:"key_file"`
+	MinVersion   string `yaml:"min_version"`
+	RedirectHTTP bool   `yaml:"redirect_http"`
+}
+
 type ProxyConfig struct {
 	MaxIdleConns             int          `yaml:"max_idle_conns"`
 	MaxIdleConnsPerHost      int          `yaml:"max_idle_conns_per_host"`
@@ -135,6 +143,7 @@ type ProxyConfig struct {
 	CircuitCooldown          YAMLDuration `yaml:"circuit_cooldown"`
 	CircuitFailureStatuses   []int        `yaml:"circuit_failure_statuses"`
 	CircuitCountTunnelErrors bool         `yaml:"circuit_count_tunnel_errors"`
+	TLS                      TLSConfig    `yaml:"tls"`
 }
 
 type RateLimitConfig struct {
@@ -201,6 +210,9 @@ func DefaultConfig() Config {
 			RetryBackoff:            YAMLDuration(100 * time.Millisecond),
 			CircuitFailureThreshold: 5,
 			CircuitCooldown:         YAMLDuration(30 * time.Second),
+			TLS: TLSConfig{
+				MinVersion: "1.2",
+			},
 		},
 		RateLimit: RateLimitConfig{
 			Enabled: true,
@@ -334,6 +346,30 @@ func (c *Config) Validate() error {
 	}
 	if c.Proxy.CircuitCooldown.Duration() <= 0 {
 		return errors.New("proxy.circuit_cooldown must be positive")
+	}
+	tlsListen := strings.TrimSpace(c.Proxy.TLS.Listen)
+	if tlsListen != "" {
+		if strings.TrimSpace(c.Proxy.TLS.CertFile) == "" {
+			return fmt.Errorf("proxy.tls.cert_file=%q is invalid; set it to a certificate file path when proxy.tls.listen=%q",
+				c.Proxy.TLS.CertFile, tlsListen)
+		}
+		if strings.TrimSpace(c.Proxy.TLS.KeyFile) == "" {
+			return fmt.Errorf("proxy.tls.key_file=%q is invalid; set it to a private key file path when proxy.tls.listen=%q",
+				c.Proxy.TLS.KeyFile, tlsListen)
+		}
+		if _, _, err := net.SplitHostPort(tlsListen); err != nil {
+			return fmt.Errorf("proxy.tls.listen=%q is invalid; set a host:port address such as 127.0.0.1:8443: %w",
+				tlsListen, err)
+		}
+		if strings.TrimSpace(c.Listen) != "" && tlsListen == strings.TrimSpace(c.Listen) {
+			return fmt.Errorf("proxy.tls.listen=%q conflicts with listen=%q; use a different HTTPS listen address",
+				tlsListen, c.Listen)
+		}
+	}
+	switch c.Proxy.TLS.MinVersion {
+	case "", "1.2", "1.3":
+	default:
+		return fmt.Errorf("proxy.tls.min_version=%q is invalid; set it to \"1.2\" or \"1.3\"", c.Proxy.TLS.MinVersion)
 	}
 	if c.RateLimit.Rate <= 0 {
 		return errors.New("rate_limit.rate must be positive")

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Added opt-in TLS termination with HTTP/2 and HTTP/1.1 ALPN, configurable minimum TLS version, HTTP-to-HTTPS 308 redirect, disk-backed certificate rotation, and zero-downtime SIGHUP certificate reload.
+- Added bounded `loadbear_tls_handshakes_total` and `loadbear_tls_handshake_failures_total` metrics.
+
 ## [0.5.0] - 2027-01-01
 
 ### Added
