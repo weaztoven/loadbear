@@ -155,6 +155,14 @@ Durations accept Go duration strings such as `"10s"` or integer seconds. Default
 | `backends` | list | required | Backend list. |
 | `backends[].url` | URL string | required | Backend HTTP(S) base URL. |
 | `backends[].weight` | integer | required | Positive backend weight; used by smooth weighted round robin. |
+| `backends[].name` | string | optional | Optional unique name used to reference this backend from route pools. |
+| `balancing.strategy` | string | top-level `strategy` | Optional default route strategy; if omitted, routes inherit top-level `strategy`. |
+| `routes` | list | `[]` | Optional host/path route table. Absent preserves the single top-level backend pool. |
+| `routes[].name` | string | required | Unique bounded route name used by route metrics. |
+| `routes[].host` | string | any host | Exact hostname or `*.domain` wildcard; request ports are ignored. |
+| `routes[].path` | string | any path | Absolute normalized prefix; longest prefix wins within host specificity. |
+| `routes[].backends` | list | required | Non-empty list of names from `backends[].name`. |
+| `routes[].strategy` | string | inherited | Optional per-route balancing strategy override. |
 | `health.path` | string | `/health` | Active health-check path. |
 | `health.interval` | duration | `10s` | Time between health-check rounds. |
 | `health.timeout` | duration | `2s` | Per-check HTTP client timeout. |
@@ -189,7 +197,7 @@ Durations accept Go duration strings such as `"10s"` or integer seconds. Default
 | `rate_limit.trusted_proxies` | list of IPs/CIDRs | `[]` | Trust `X-Forwarded-For` only when the direct peer IP is in this list. Empty means never trust the header. |
 | `shutdown.grace_period` | duration | `15s` | Grace period used during HTTP server shutdown. |
 
-See [examples/config.example.yaml](examples/config.example.yaml) and [examples/config.docker.yaml](examples/config.docker.yaml).
+See [examples/config.example.yaml](examples/config.example.yaml), [examples/config.docker.yaml](examples/config.docker.yaml), [examples/config.weighted.yaml](examples/config.weighted.yaml), and [examples/config.routes.yaml](examples/config.routes.yaml).
 
 `proxy.retry_max_attempts` means total attempts, including the initial attempt: `2` allows one retry, and `1` explicitly disables retries. `proxy.request_timeout_budget`, when present, creates one deadline for the complete request attempt chain; it is separate from `proxy.request_timeout` and `proxy.retry_backoff`.
 
@@ -250,6 +258,20 @@ On SIGINT or SIGTERM, loadbear stops accepting new work and allows regular HTTP 
 | `ip_hash` | Stateless session affinity with a stable backend set | Same trusted client IP generally maps to the same backend | Changing the backend set may remap clients; uses peer IP unless XFF is trusted |
 
 Unhealthy or circuit-open backends are excluded by selection.
+
+## Per-route backend pools
+
+Routes map a request to a named backend pool using exact hosts, wildcard hosts, and normalized path prefixes. A route with neither host nor path is a catch-all.
+
+| Precedence | Match rule | Path tie-break |
+|---|---|---|
+| 1 | Exact host | Longest normalized path prefix |
+| 2 | `*.domain` wildcard host | Longest wildcard suffix, then longest path prefix |
+| 3 | Any host | Longest path prefix |
+
+Routes declared in a tie use declaration order. Host comparison strips the port and ignores a trailing dot. Wildcards must use `*` only as the leading label, for example `*.example.com`. Request paths are normalized with path cleaning (`/a/../b` becomes `/b`) and query strings are ignored. Literal traversal sequences are never matched against raw request paths.
+
+With no matching route, LoadBear returns `404 Not Found` and increments `loadbear_route_no_match_total{reason="no_match"}`. A catch-all route is a route with no host and no path and provides the fallback.
 
 ## Admin endpoints
 
@@ -323,6 +345,8 @@ Metrics reference:
 | `loadbear_circuit_state` | gauge | `backend` | Circuit state (`0` closed, `1` open, `2` half-open). |
 | `loadbear_passive_ejections_total` | counter | none | Passive backend ejections observed. |
 | `loadbear_passive_half_open_admissions_total` | counter | none | Passive half-open re-admissions observed. |
+| `loadbear_route_requests_total` | counter | `route` | Requests matched to each configured route name. |
+| `loadbear_route_no_match_total` | counter | `reason="no_match"` | Requests that matched no route. |
 | `loadbear_tls_handshakes_total` | counter | `version` (`tls1.2`, `tls1.3`), `cipher_suite` (IANA name) | Successful TLS handshakes by negotiated TLS version and stdlib IANA cipher-suite name (for example `TLS_AES_128_GCM_SHA256`). |
 | `loadbear_tls_handshake_failures_total` | counter | `version` (`unknown`, `tls1.2`, `tls1.3`) | Failed TLS handshakes; cipher is unavailable before a handshake succeeds. |
 | `loadbear_active_tunnels` | gauge | none | Current upgraded tunnels. |

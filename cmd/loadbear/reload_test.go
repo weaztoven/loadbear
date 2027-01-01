@@ -143,6 +143,65 @@ func TestReloadAddsBackendWithCircuitAndPassiveDefaults(t *testing.T) {
 	}
 }
 
+func TestRouteReloadAddRemoveAndInvalidValidation(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, "ok")
+	}))
+	defer server.Close()
+	initial := reloadTestConfig("round_robin", server)
+	initial.Backends[0].Name = "api"
+	manager, handler, checker := newReloadTestManager(t, initial, nil)
+
+	updated := reloadTestConfig("round_robin", server)
+	updated.Backends[0].Name = "api"
+	updated.Routes = []config.RouteConfig{{Name: "exact", Host: "api.example", Path: "/v1", Backends: []string{"api"}}}
+	oldChecker := checker
+	if err := manager.Reload(updated); err != nil {
+		t.Fatal(err)
+	}
+	if manager.healthChecker != oldChecker {
+		t.Fatal("route-only reload restarted the unchanged health checker")
+	}
+	req := httptest.NewRequest(http.MethodGet, "http://api.example/v1/test", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("route request status = %d", rec.Code)
+	}
+	if !strings.Contains(handler.MetricsText(), `loadbear_route_requests_total{route="exact"} 1`) {
+		t.Fatalf("route metric missing:\n%s", handler.MetricsText())
+	}
+
+	invalid := reloadTestConfig("round_robin", server)
+	invalid.Backends[0].Name = "api"
+	invalid.Routes = []config.RouteConfig{{Name: "bad", Backends: []string{"missing"}}}
+	if err := manager.Reload(invalid); err == nil {
+		t.Fatal("invalid route reload unexpectedly succeeded")
+	}
+	req = httptest.NewRequest(http.MethodGet, "http://api.example/v1/test", nil)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatal("failed route reload changed live route table")
+	}
+
+	removed := reloadTestConfig("round_robin", server)
+	removed.Backends[0].Name = "api"
+	if err := manager.Reload(removed); err != nil {
+		t.Fatal(err)
+	}
+	if manager.healthChecker != oldChecker {
+		t.Fatal("route removal restarted the unchanged health checker")
+	}
+	req = httptest.NewRequest(http.MethodGet, "http://anything.example/", nil)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("route removal did not restore default pool: %d", rec.Code)
+	}
+	checker.Stop()
+}
+
 func TestReloadRejectsInvalidBackendAndFile(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -209,6 +268,17 @@ func newReloadTestManager(t *testing.T, cfg *config.Config, logger *slog.Logger)
 	}
 	collector := metrics.New(backends)
 	handler := proxy.NewHandler(cfg, logger, strategy, backends, collector)
+	registry := make(map[string]*backend.Backend)
+	for i, item := range cfg.Backends {
+		if strings.TrimSpace(item.Name) != "" && i < len(backends) {
+			registry[strings.TrimSpace(item.Name)] = backends[i]
+		}
+	}
+	routes, err := proxy.NewRouteTable(cfg, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler.SetRoutes(routes)
 	checker := health.New(backends, cfg.Health.Path, cfg.Health.Interval.Duration(), cfg.Health.Timeout.Duration(),
 		cfg.Health.HealthyThreshold, cfg.Health.UnhealthyThreshold, logger)
 	manager := newReloadManager("", cfg, handler, checker, logger)

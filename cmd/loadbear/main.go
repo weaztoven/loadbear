@@ -48,9 +48,14 @@ func main() {
 	if !noBanner {
 		printBanner()
 	}
-	backends, err := buildBackends(cfg)
+	registry, backends, err := buildBackendRegistry(cfg)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "invalid backend: %v\n", err)
+		os.Exit(1)
+	}
+	routes, err := proxy.NewRouteTable(cfg, registry)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "invalid routes: %v\n", err)
 		os.Exit(1)
 	}
 	strategy, err := buildStrategy(cfg)
@@ -60,6 +65,7 @@ func main() {
 	}
 	metricsCollector := metrics.New(backends)
 	handler := proxy.NewHandler(cfg, logger, strategy, backends, metricsCollector)
+	handler.SetRoutes(routes)
 	defer handler.StopBackground()
 	adminMux := newAdminMux(cfg, handler)
 	proxyMux := http.NewServeMux()
@@ -141,6 +147,21 @@ func buildBackends(cfg *config.Config) ([]*backend.Backend, error) {
 		backends = append(backends, parsed)
 	}
 	return backends, nil
+}
+
+func buildBackendRegistry(cfg *config.Config) (map[string]*backend.Backend, []*backend.Backend, error) {
+	backends, err := buildBackends(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	registry := make(map[string]*backend.Backend)
+	for i, item := range cfg.Backends {
+		name := strings.TrimSpace(item.Name)
+		if name != "" {
+			registry[name] = backends[i]
+		}
+	}
+	return registry, backends, nil
 }
 
 func newProxyServer(cfg *config.Config, handler http.Handler) *http.Server {

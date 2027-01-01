@@ -62,6 +62,9 @@ type Metrics struct {
 	passiveHalfOpen      uint64
 	tlsHandshakes        map[tlsHandshakeKey]uint64
 	tlsHandshakeFailures map[string]uint64
+	routeRequests        map[string]uint64
+	routeNoMatch         map[string]uint64
+	routeNames           []string
 	latencyBuckets       []float64
 	latencyBucketCount   []uint64
 	latencySum           float64
@@ -81,6 +84,8 @@ func New(backends []*backend.Backend) *Metrics {
 		requestStatus:        make(map[string]uint64),
 		tlsHandshakes:        make(map[tlsHandshakeKey]uint64),
 		tlsHandshakeFailures: make(map[string]uint64),
+		routeRequests:        make(map[string]uint64),
+		routeNoMatch:         make(map[string]uint64),
 		latencyBuckets:       buckets,
 		latencyBucketCount:   make([]uint64, len(buckets)),
 		backendTunnels:       make(map[*backend.Backend]int64),
@@ -149,6 +154,27 @@ func (m *Metrics) RecordPassiveEjection() {
 func (m *Metrics) RecordPassiveHalfOpen() {
 	m.mu.Lock()
 	m.passiveHalfOpen++
+	m.mu.Unlock()
+}
+
+func (m *Metrics) SetRouteNames(names []string) {
+	m.mu.Lock()
+	m.routeNames = append([]string(nil), names...)
+	m.mu.Unlock()
+}
+
+func (m *Metrics) RecordRouteRequest(name string) {
+	m.mu.Lock()
+	m.routeRequests[name]++
+	m.mu.Unlock()
+}
+
+func (m *Metrics) RecordRouteNoMatch(reason string) {
+	if reason == "" {
+		reason = "no_match"
+	}
+	m.mu.Lock()
+	m.routeNoMatch[reason]++
 	m.mu.Unlock()
 }
 
@@ -327,6 +353,18 @@ func (m *Metrics) PrometheusText() string {
 	b.WriteString("# HELP loadbear_passive_half_open_admissions_total Total number of passive half-open re-admissions.\n")
 	b.WriteString("# TYPE loadbear_passive_half_open_admissions_total counter\n")
 	fmt.Fprintf(&b, "loadbear_passive_half_open_admissions_total %d\n", m.passiveHalfOpen)
+	if len(m.routeNames) > 0 {
+		b.WriteString("# HELP loadbear_route_requests_total Total number of requests matched by route name.\n")
+		b.WriteString("# TYPE loadbear_route_requests_total counter\n")
+		routeNames := append([]string(nil), m.routeNames...)
+		sort.Strings(routeNames)
+		for _, name := range routeNames {
+			fmt.Fprintf(&b, "loadbear_route_requests_total{route=\"%s\"} %d\n", escapeLabel(name), m.routeRequests[name])
+		}
+		b.WriteString("# HELP loadbear_route_no_match_total Total number of requests that matched no route.\n")
+		b.WriteString("# TYPE loadbear_route_no_match_total counter\n")
+		fmt.Fprintf(&b, "loadbear_route_no_match_total{reason=\"no_match\"} %d\n", m.routeNoMatch["no_match"])
+	}
 	b.WriteString("# HELP loadbear_tls_handshakes_total Total number of successful TLS handshakes by TLS version.\n")
 	b.WriteString("# TYPE loadbear_tls_handshakes_total counter\n")
 	keys := make([]tlsHandshakeKey, 0, len(m.tlsHandshakes))

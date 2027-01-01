@@ -14,6 +14,8 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"path"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +28,148 @@ import (
 )
 
 var errResponseRetryHandled = errors.New("configured failure response retry handled")
+
+type Route struct {
+	Name        string
+	Host        string
+	Path        string
+	Backends    []*backend.Backend
+	Strategy    balancer.Strategy
+	Declaration int
+	hostKind    int
+}
+
+type RouteTable struct {
+	exact    map[string][]*Route
+	wildcard []*Route
+	any      []*Route
+	names    []string
+}
+
+func normalizedRequestHost(host string) string {
+	host = strings.TrimSpace(host)
+	if parsed, _, err := net.SplitHostPort(host); err == nil {
+		host = parsed
+	}
+	host = strings.Trim(host, "[]")
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	return host
+}
+
+func normalizedRoutePath(routePath string) string {
+	if strings.TrimSpace(routePath) == "" {
+		return ""
+	}
+	cleaned := path.Clean(routePath)
+	if !strings.HasPrefix(cleaned, "/") {
+		cleaned = "/" + cleaned
+	}
+	return cleaned
+}
+
+func normalizeRequestPath(requestPath string) string {
+	if requestPath == "" {
+		return "/"
+	}
+	cleaned := path.Clean(requestPath)
+	if !strings.HasPrefix(cleaned, "/") {
+		cleaned = "/" + cleaned
+	}
+	return cleaned
+}
+
+func NewRouteTable(cfg *config.Config, registry map[string]*backend.Backend) (*RouteTable, error) {
+	if cfg == nil || len(cfg.Routes) == 0 {
+		return nil, nil
+	}
+	table := &RouteTable{
+		exact: make(map[string][]*Route),
+		names: make([]string, 0, len(cfg.Routes)),
+	}
+	for i, item := range cfg.Routes {
+		pool := make([]*backend.Backend, 0, len(item.Backends))
+		for _, backendName := range item.Backends {
+			b := registry[strings.TrimSpace(backendName)]
+			if b == nil {
+				return nil, fmt.Errorf("routes[%d].backends references unknown backend %q", i, backendName)
+			}
+			pool = append(pool, b)
+		}
+		strategyName := strings.TrimSpace(item.Strategy)
+		if strategyName == "" {
+			strategyName = strings.TrimSpace(cfg.Balancing.Strategy)
+			if strategyName == "" {
+				strategyName = cfg.Strategy
+			}
+		}
+		strategy, err := balancer.New(strategyName)
+		if err != nil {
+			return nil, fmt.Errorf("routes[%d].strategy: %w", i, err)
+		}
+		host := strings.ToLower(strings.TrimSpace(item.Host))
+		route := &Route{
+			Name: item.Name, Host: host, Path: normalizedRoutePath(item.Path),
+			Backends: pool, Strategy: strategy, Declaration: i,
+		}
+		if host == "" {
+			route.hostKind = 0
+			table.any = append(table.any, route)
+		} else if strings.HasPrefix(host, "*.") {
+			route.hostKind = 1
+			table.wildcard = append(table.wildcard, route)
+		} else {
+			route.hostKind = 2
+			table.exact[host] = append(table.exact[host], route)
+		}
+		table.names = append(table.names, item.Name)
+	}
+	sortRouteCandidates := func(routes []*Route) {
+		sort.SliceStable(routes, func(i, j int) bool {
+			if routes[i].hostKind == 1 && routes[j].hostKind == 1 {
+				if len(routes[i].Host) != len(routes[j].Host) {
+					return len(routes[i].Host) > len(routes[j].Host)
+				}
+			}
+			if len(routes[i].Path) != len(routes[j].Path) {
+				return len(routes[i].Path) > len(routes[j].Path)
+			}
+			return routes[i].Declaration < routes[j].Declaration
+		})
+	}
+	for host := range table.exact {
+		sortRouteCandidates(table.exact[host])
+	}
+	sortRouteCandidates(table.wildcard)
+	sortRouteCandidates(table.any)
+	return table, nil
+}
+
+func (t *RouteTable) Match(host, requestPath string) *Route {
+	host = normalizedRequestHost(host)
+	requestPath = normalizeRequestPath(requestPath)
+	if candidates := t.exact[host]; len(candidates) > 0 {
+		for _, candidate := range candidates {
+			if candidate.Path == "" || strings.HasPrefix(requestPath, candidate.Path) {
+				return candidate
+			}
+		}
+	}
+	for _, candidate := range t.wildcard {
+		suffix := strings.TrimPrefix(candidate.Host, "*")
+		if !strings.HasSuffix(host, suffix) {
+			continue
+		}
+		if candidate.Path == "" || strings.HasPrefix(requestPath, candidate.Path) {
+			return candidate
+		}
+	}
+	for _, candidate := range t.any {
+		if candidate.Path == "" || strings.HasPrefix(requestPath, candidate.Path) {
+			return candidate
+		}
+	}
+	return nil
+}
 
 type Handler struct {
 	mu                   sync.RWMutex
@@ -41,6 +185,7 @@ type Handler struct {
 	rateLimiter          *ratelimit.RateLimiter
 	requestTimeoutBudget time.Duration
 	passiveHealthEnabled bool
+	routes               *RouteTable
 
 	tunnelMu        sync.Mutex
 	tunnels         map[net.Conn]*tunnelLifecycle
@@ -370,6 +515,43 @@ func (h *Handler) ReplaceBackendSet(backends []*backend.Backend, strategy balanc
 	}
 }
 
+func (h *Handler) SetRoutes(routes *RouteTable) {
+	h.mu.Lock()
+	h.routes = routes
+	if h.metrics != nil {
+		if routes == nil {
+			h.metrics.SetRouteNames(nil)
+		} else {
+			h.metrics.SetRouteNames(routes.names)
+		}
+	}
+	h.mu.Unlock()
+}
+
+func (h *Handler) ReplaceBackendSetAndRoutes(backends []*backend.Backend, strategy balancer.Strategy, weights map[*backend.Backend]int, routes *RouteTable) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for b, weight := range weights {
+		b.SetWeight(weight)
+	}
+	h.backends = append([]*backend.Backend(nil), backends...)
+	h.strategy = strategy
+	h.routes = routes
+	for _, b := range h.backends {
+		if b != nil {
+			b.CurrentWeight.Store(0)
+		}
+	}
+	if h.metrics != nil {
+		h.metrics.SetBackends(backends)
+		if routes == nil {
+			h.metrics.SetRouteNames(nil)
+		} else {
+			h.metrics.SetRouteNames(routes.names)
+		}
+	}
+}
+
 func (h *Handler) ConfigureRequestTimeoutBudget(budget time.Duration) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -410,6 +592,12 @@ func (h *Handler) currentBackends() []*backend.Backend {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return append([]*backend.Backend(nil), h.backends...)
+}
+
+func (h *Handler) currentStrategy() balancer.Strategy {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.strategy
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -479,7 +667,45 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	selectionRequest := new(http.Request)
 	*selectionRequest = *r
 	selectionRequest.RemoteAddr = clientIP
-	selected, probe := h.selectBackend(selectionRequest)
+	h.mu.RLock()
+	routes := h.routes
+	h.mu.RUnlock()
+	var routePool []*backend.Backend
+	var routeStrategy balancer.Strategy
+	var probe bool
+	routeName := ""
+	if routes != nil {
+		route := routes.Match(r.Host, r.URL.Path)
+		if route == nil {
+			if h.metrics != nil {
+				h.metrics.RecordRouteNoMatch("no_match")
+				h.metrics.RecordObservation(http.StatusNotFound, time.Since(start), true)
+			}
+			h.writePlainText(w, http.StatusNotFound, "no route matched")
+			return
+		}
+		routeName = route.Name
+		routePool = route.Backends
+		routeStrategy = route.Strategy
+		if h.metrics != nil {
+			h.metrics.RecordRouteRequest(routeName)
+		}
+	}
+	if routePool == nil {
+		selected, probe = h.selectBackend(selectionRequest)
+		if selected == nil {
+			h.writePlainText(w, http.StatusServiceUnavailable, "no healthy backend available")
+			return
+		}
+		routePool = h.currentBackends()
+		routeStrategy = h.currentStrategy()
+	} else {
+		selected, probe = h.selectBackendFrom(routePool, routeStrategy, selectionRequest)
+		if selected == nil {
+			h.writePlainText(w, http.StatusServiceUnavailable, "no healthy backend available")
+			return
+		}
+	}
 	if selected == nil {
 		if h.metrics != nil {
 			h.metrics.RecordObservation(http.StatusServiceUnavailable, time.Since(start), true)
@@ -537,7 +763,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			probeResolved = true
 			if !isUpgradeRequest(r) && retryableMethod(r.Method) && requestBodyReplayable(r) &&
 				!response.wroteHeader() && attempt < h.config.Proxy.RetryMaxAttempts {
-				next, nextIsProbe := h.selectBackend(selectionRequest)
+				next, nextIsProbe := h.selectBackendFrom(routePool, routeStrategy, selectionRequest)
 				if nextIsProbe && next == current {
 					next.AbortHalfOpenProbe()
 				}
@@ -599,7 +825,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				if configuredFailure && !isUpgradeRequest(r) && retryableMethod(r.Method) &&
 					requestBodyReplayable(r) && !response.wroteHeader() &&
 					attempt < h.config.Proxy.RetryMaxAttempts {
-					next, nextIsProbe := h.selectBackendExcluding(selectionRequest, current)
+					next, nextIsProbe := h.selectBackendExcludingFrom(routePool, routeStrategy, selectionRequest, current)
 					if next != nil {
 						retryProbeTransferred := false
 						if nextIsProbe {
@@ -655,6 +881,10 @@ func (h *Handler) selectBackend(req *http.Request) (*backend.Backend, bool) {
 	defer h.mu.RUnlock()
 	backends := h.backends
 	strategy := h.strategy
+	return h.selectBackendFrom(backends, strategy, req)
+}
+
+func (h *Handler) selectBackendFrom(backends []*backend.Backend, strategy balancer.Strategy, req *http.Request) (*backend.Backend, bool) {
 	if strategy, ok := strategy.(balancer.ProbeStrategy); ok {
 		selected, probe := strategy.SelectWithProbe(backends, req)
 		if probe && selected != nil && selected.IsPassiveEjected() && h.metrics != nil {
@@ -665,23 +895,14 @@ func (h *Handler) selectBackend(req *http.Request) (*backend.Backend, bool) {
 	return strategy.Select(backends, req), false
 }
 
-func (h *Handler) selectBackendExcluding(req *http.Request, excluded *backend.Backend) (*backend.Backend, bool) {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	backends := make([]*backend.Backend, 0, len(h.backends))
-	for _, candidate := range h.backends {
+func (h *Handler) selectBackendExcludingFrom(backends []*backend.Backend, strategy balancer.Strategy, req *http.Request, excluded *backend.Backend) (*backend.Backend, bool) {
+	filtered := make([]*backend.Backend, 0, len(backends))
+	for _, candidate := range backends {
 		if candidate != nil && candidate != excluded {
-			backends = append(backends, candidate)
+			filtered = append(filtered, candidate)
 		}
 	}
-	if strategy, ok := h.strategy.(balancer.ProbeStrategy); ok {
-		selected, probe := strategy.SelectWithProbe(backends, req)
-		if probe && selected != nil && selected.IsPassiveEjected() && h.metrics != nil {
-			h.metrics.RecordPassiveHalfOpen()
-		}
-		return selected, probe
-	}
-	return h.strategy.Select(backends, req), false
+	return h.selectBackendFrom(filtered, strategy, req)
 }
 
 func (h *Handler) isCircuitFailureStatus(status int) bool {

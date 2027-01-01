@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Added host/path per-route backend pools with exact, wildcard, and catch-all matching, route-specific strategies, and route metrics.
+
+### Changed
+- Added optional `backends[].name`, `balancing.strategy`, and top-level `routes`; configurations without routes remain identical to v0.6.1 behavior.
+
+### Added
+- Added named backend pools, host/path routing, exact/wildcard/any-host precedence, longest-prefix matching, route-level balancing overrides, and route metrics.
+
+### Changed
+- Added optional `backends[].name`, `balancing.strategy`, and `routes` configuration. Configurations without routes retain the v0.6.1 default-pool behavior unchanged.
+
+### Added
 - Added cipher-suite labels to successful TLS handshake metrics using stdlib IANA cipher names.
 
 ### Changed

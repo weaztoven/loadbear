@@ -86,7 +86,7 @@ func TestREADMEConfigurationFieldsMatchConfigStructs(t *testing.T) {
 		}
 	}
 	for field := range readmeFields {
-		if field == "backends" {
+		if field == "backends" || field == "routes" {
 			continue
 		}
 		if !structFields[field] {
@@ -156,6 +156,88 @@ func TestConfigValidation(t *testing.T) {
 	valid.Strategy = "weighted_round_robin"
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("weighted_round_robin alias rejected: %v", err)
+	}
+}
+
+func TestRouteValidation(t *testing.T) {
+	tests := []struct {
+		name      string
+		change    func(*Config)
+		wantField string
+	}{
+		{
+			name: "duplicate route name",
+			change: func(c *Config) {
+				c.Backends[0].Name = "api"
+				c.Routes = []RouteConfig{{Name: "route", Backends: []string{"api"}}, {Name: "route", Backends: []string{"api"}}}
+			},
+			wantField: "routes[1].name",
+		},
+		{
+			name: "unknown backend",
+			change: func(c *Config) {
+				c.Backends[0].Name = "api"
+				c.Routes = []RouteConfig{{Name: "route", Backends: []string{"missing"}}}
+			},
+			wantField: "routes[0].backends[0]",
+		},
+		{
+			name: "empty backends",
+			change: func(c *Config) {
+				c.Routes = []RouteConfig{{Name: "route"}}
+			},
+			wantField: "routes[0].backends",
+		},
+		{
+			name: "wildcard syntax",
+			change: func(c *Config) {
+				c.Backends[0].Name = "api"
+				c.Routes = []RouteConfig{{Name: "route", Host: "api.*.example", Backends: []string{"api"}}}
+			},
+			wantField: "routes[0].host",
+		},
+		{
+			name: "duplicate host path",
+			change: func(c *Config) {
+				c.Backends[0].Name = "api"
+				c.Routes = []RouteConfig{
+					{Name: "one", Host: "api.example", Path: "/v1", Backends: []string{"api"}},
+					{Name: "two", Host: "api.example", Path: "/v1", Backends: []string{"api"}},
+				}
+			},
+			wantField: "routes[1]",
+		},
+		{
+			name: "invalid route strategy",
+			change: func(c *Config) {
+				c.Backends[0].Name = "api"
+				c.Routes = []RouteConfig{{Name: "route", Backends: []string{"api"}, Strategy: "least_used"}}
+			},
+			wantField: "routes[0].strategy",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := validConfig()
+			err := func() error {
+				test.change(&cfg)
+				return cfg.Validate()
+			}()
+			if err == nil || !strings.Contains(err.Error(), test.wantField) {
+				t.Fatalf("Validate() error = %v; want field %q", err, test.wantField)
+			}
+		})
+	}
+
+	cfg := validConfig()
+	cfg.Backends[0].Name = "api"
+	cfg.Balancing.Strategy = "weighted_round_robin"
+	cfg.Routes = []RouteConfig{
+		{Name: "catchall", Backends: []string{"api"}},
+		{Name: "api", Host: "api.example", Path: "/v1", Backends: []string{"api"}, Strategy: "least_connections"},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid route config rejected: %v", err)
 	}
 }
 
@@ -453,6 +535,25 @@ func TestLoadTLSConfigAndDefaults(t *testing.T) {
 		!cfg.Proxy.TLS.RedirectHTTP ||
 		cfg.Proxy.TLS.Listen != "127.0.0.1:8443" {
 		t.Fatalf("TLS config not loaded: %+v", cfg.Proxy.TLS)
+	}
+}
+
+func TestExampleConfigsLoad(t *testing.T) {
+	for _, file := range []string{
+		"../../examples/config.example.yaml",
+		"../../examples/config.docker.yaml",
+		"../../examples/config.weighted.yaml",
+		"../../examples/config.routes.yaml",
+	} {
+		t.Run(filepath.Base(file), func(t *testing.T) {
+			cfg, err := Load(file)
+			if err != nil {
+				t.Fatalf("Load(%s): %v", file, err)
+			}
+			if err := cfg.Validate(); err != nil {
+				t.Fatalf("Validate(%s): %v", file, err)
+			}
+		})
 	}
 }
 

@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -105,11 +106,23 @@ func (m *reloadManager) Reload(updated *config.Config) error {
 	}
 	added := len(newBackends) - unchanged
 	removed := len(existing)
+	routeRegistry := make(map[string]*backend.Backend)
+	for i, item := range updated.Backends {
+		name := strings.TrimSpace(item.Name)
+		if name != "" && i < len(newBackends) {
+			routeRegistry[name] = newBackends[i]
+		}
+	}
+	routes, err := proxy.NewRouteTable(updated, routeRegistry)
+	if err != nil {
+		m.logger.Error("configuration reload rejected", "error", err)
+		return err
+	}
 
 	if healthSettingsChanged && m.healthChecker != nil {
 		m.healthChecker.Stop()
 	}
-	m.handler.ReplaceBackendSet(newBackends, strategy, weightUpdates)
+	m.handler.ReplaceBackendSetAndRoutes(newBackends, strategy, weightUpdates, routes)
 	m.handler.ConfigureRequestTimeoutBudget(updated.Proxy.RequestTimeoutBudget.Duration())
 	m.handler.ConfigureConfig(updated)
 	if m.redirectHandler != nil {

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ func (c *Config) Identifier() string {
 	type normalizedBackend struct {
 		URL    string `json:"url"`
 		Weight int    `json:"weight"`
+		Name   string `json:"name,omitempty"`
 	}
 	type normalizedConfig struct {
 		Listen        string              `json:"listen"`
@@ -29,7 +31,9 @@ func (c *Config) Identifier() string {
 		LogLevel      string              `json:"log_level"`
 		LogFormat     string              `json:"log_format"`
 		Strategy      string              `json:"strategy"`
+		Balancing     BalancingConfig     `json:"balancing"`
 		Backends      []normalizedBackend `json:"backends"`
+		Routes        []RouteConfig       `json:"routes"`
 		Health        HealthConfig        `json:"health"`
 		PassiveHealth PassiveHealthConfig `json:"passive_health"`
 		Proxy         ProxyConfig         `json:"proxy"`
@@ -38,7 +42,7 @@ func (c *Config) Identifier() string {
 	}
 	backends := make([]normalizedBackend, 0, len(c.Backends))
 	for _, item := range c.Backends {
-		backends = append(backends, normalizedBackend{URL: strings.TrimSpace(item.URL), Weight: item.Weight})
+		backends = append(backends, normalizedBackend{URL: strings.TrimSpace(item.URL), Weight: item.Weight, Name: strings.TrimSpace(item.Name)})
 	}
 	sort.Slice(backends, func(i, j int) bool {
 		if backends[i].URL == backends[j].URL {
@@ -59,6 +63,7 @@ func (c *Config) Identifier() string {
 		AdminPprof: c.Admin.Pprof, LogLevel: strings.ToLower(strings.TrimSpace(c.LogLevel)),
 		LogFormat: strings.ToLower(strings.TrimSpace(c.LogFormat)),
 		Strategy:  strings.ToLower(strings.TrimSpace(c.Strategy)), Backends: backends,
+		Balancing: c.Balancing, Routes: append([]RouteConfig{}, c.Routes...),
 		Health: c.Health, PassiveHealth: c.PassiveHealth, Proxy: proxy,
 		RateLimit: rateLimit, Shutdown: c.Shutdown,
 	}
@@ -104,6 +109,19 @@ func (d YAMLDuration) Duration() time.Duration {
 type BackendConfig struct {
 	URL    string `yaml:"url"`
 	Weight int    `yaml:"weight"`
+	Name   string `yaml:"name"`
+}
+
+type RouteConfig struct {
+	Name     string   `yaml:"name"`
+	Host     string   `yaml:"host"`
+	Path     string   `yaml:"path"`
+	Backends []string `yaml:"backends"`
+	Strategy string   `yaml:"strategy"`
+}
+
+type BalancingConfig struct {
+	Strategy string `yaml:"strategy"`
 }
 
 type HealthConfig struct {
@@ -169,7 +187,9 @@ type Config struct {
 	LogLevel      string              `yaml:"log_level"`
 	LogFormat     string              `yaml:"log_format"`
 	Strategy      string              `yaml:"strategy"`
+	Balancing     BalancingConfig     `yaml:"balancing"`
 	Backends      []BackendConfig     `yaml:"backends"`
+	Routes        []RouteConfig       `yaml:"routes"`
 	Health        HealthConfig        `yaml:"health"`
 	PassiveHealth PassiveHealthConfig `yaml:"passive_health"`
 	Proxy         ProxyConfig         `yaml:"proxy"`
@@ -293,10 +313,16 @@ func (c *Config) Validate() error {
 	if err := balancer.ValidateName(c.Strategy); err != nil {
 		return err
 	}
+	if strings.TrimSpace(c.Balancing.Strategy) != "" {
+		if err := balancer.ValidateName(c.Balancing.Strategy); err != nil {
+			return fmt.Errorf("balancing.strategy: invalid %q: %w", c.Balancing.Strategy, err)
+		}
+	}
 	if len(c.Backends) == 0 {
 		return errors.New("backends must not be empty")
 	}
 	seen := map[string]struct{}{}
+	seenNames := map[string]struct{}{}
 	for i, backend := range c.Backends {
 		field := fmt.Sprintf("backends[%d].url", i)
 		if strings.TrimSpace(backend.URL) == "" {
@@ -306,6 +332,13 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("%s is duplicated: %q", field, backend.URL)
 		}
 		seen[backend.URL] = struct{}{}
+		name := strings.TrimSpace(backend.Name)
+		if name != "" {
+			if _, ok := seenNames[name]; ok {
+				return fmt.Errorf("backends[%d].name: %q is duplicated; use a unique backend name", i, name)
+			}
+			seenNames[name] = struct{}{}
+		}
 		parsedURL, err := url.Parse(backend.URL)
 		if err != nil || parsedURL.Host == "" ||
 			(parsedURL.Scheme != "http" && parsedURL.Scheme != "https") {
@@ -313,6 +346,56 @@ func (c *Config) Validate() error {
 		}
 		if backend.Weight <= 0 {
 			return fmt.Errorf("backends[%d].weight must be positive", i)
+		}
+	}
+	routeNames := make(map[string]struct{}, len(c.Routes))
+	routePairs := make(map[string]struct{}, len(c.Routes))
+	for i, route := range c.Routes {
+		name := strings.TrimSpace(route.Name)
+		if name == "" {
+			return fmt.Errorf("routes[%d].name: %q is invalid; set a unique non-empty route name", i, route.Name)
+		}
+		if _, ok := routeNames[name]; ok {
+			return fmt.Errorf("routes[%d].name: %q is duplicated; use a unique route name", i, name)
+		}
+		routeNames[name] = struct{}{}
+		if len(route.Backends) == 0 {
+			return fmt.Errorf("routes[%d].backends: [] is invalid; set at least one named backend", i)
+		}
+		for j, backendName := range route.Backends {
+			backendName = strings.TrimSpace(backendName)
+			if _, ok := seenNames[backendName]; !ok {
+				return fmt.Errorf("routes[%d].backends[%d]: %q is unknown; reference a name declared in backends[].name", i, j, backendName)
+			}
+		}
+		host := strings.ToLower(strings.TrimSpace(route.Host))
+		if host != "" {
+			if strings.Contains(host, "*") {
+				if !strings.HasPrefix(host, "*.") || strings.Count(host, "*") != 1 ||
+					strings.Count(host, ".") < 1 || strings.TrimPrefix(host, "*.") == "" ||
+					strings.Contains(strings.TrimPrefix(host, "*."), "*") {
+					return fmt.Errorf("routes[%d].host: %q is invalid; use an exact hostname or *.domain wildcard", i, route.Host)
+				}
+			} else if strings.ContainsAny(host, "/:*") {
+				return fmt.Errorf("routes[%d].host: %q is invalid; use a hostname without port or path", i, route.Host)
+			}
+		}
+		routePath := ""
+		if strings.TrimSpace(route.Path) != "" {
+			routePath = path.Clean(route.Path)
+			if !strings.HasPrefix(routePath, "/") {
+				return fmt.Errorf("routes[%d].path: %q is invalid; set an absolute prefix such as /api", i, route.Path)
+			}
+		}
+		pair := host + "\x00" + routePath
+		if _, ok := routePairs[pair]; ok {
+			return fmt.Errorf("routes[%d]: duplicate identical (host,path) pair (%q,%q); change one route", i, host, routePath)
+		}
+		routePairs[pair] = struct{}{}
+		if strings.TrimSpace(route.Strategy) != "" {
+			if err := balancer.ValidateName(route.Strategy); err != nil {
+				return fmt.Errorf("routes[%d].strategy: invalid %q: %w", i, route.Strategy, err)
+			}
 		}
 	}
 	seenFailureStatuses := make(map[int]struct{}, len(c.Proxy.CircuitFailureStatuses))

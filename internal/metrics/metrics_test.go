@@ -295,6 +295,28 @@ func TestTLSHandshakeMetrics(t *testing.T) {
 	}
 }
 
+func TestRouteMetricsBoundedLabels(t *testing.T) {
+	collector := metrics.New(nil)
+	collector.SetRouteNames([]string{"api", "admin"})
+	collector.RecordRouteRequest("api")
+	collector.RecordRouteRequest("api")
+	collector.RecordRouteRequest("admin")
+	collector.RecordRouteNoMatch("no_match")
+	text := collector.PrometheusText()
+	for _, metric := range []string{
+		`loadbear_route_requests_total{route="api"} 2`,
+		`loadbear_route_requests_total{route="admin"} 1`,
+		`loadbear_route_no_match_total{reason="no_match"} 1`,
+	} {
+		if !strings.Contains(text, metric) {
+			t.Errorf("route metrics missing %q:\n%s", metric, text)
+		}
+	}
+	if strings.Contains(text, "198.51.100") || strings.Contains(text, "route=/") {
+		t.Fatalf("route metrics contain raw host/path:\n%s", text)
+	}
+}
+
 func TestP4MetricsNamesAndCounters(t *testing.T) {
 	b, err := backend.New("http://127.0.0.1:8081", 1)
 	if err != nil {

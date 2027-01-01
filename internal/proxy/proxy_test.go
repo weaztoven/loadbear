@@ -48,6 +48,17 @@ func testHandler(t *testing.T, cfg *config.Config, servers ...*httptest.Server) 
 		backends = append(backends, testBackend(t, server.URL))
 	}
 	handler := NewHandler(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), strategy, backends, metrics.New(backends))
+	registry := make(map[string]*backend.Backend)
+	for i, item := range cfg.Backends {
+		if i < len(backends) && strings.TrimSpace(item.Name) != "" {
+			registry[strings.TrimSpace(item.Name)] = backends[i]
+		}
+	}
+	routes, err := NewRouteTable(cfg, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler.SetRoutes(routes)
 	t.Cleanup(handler.StopBackground)
 	return handler, backends
 }
@@ -57,6 +68,171 @@ func testConfig() *config.Config {
 	cfg.RateLimit.Enabled = false
 	cfg.Proxy.RetryMaxAttempts = 3
 	return &cfg
+}
+
+func TestDefaultPoolRegressionWithoutRoutes(t *testing.T) {
+	cfg := testConfig()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer server.Close()
+	cfg.Backends = nil
+	cfg.Routes = nil
+	h, _ := testHandler(t, cfg, server)
+	req := httptest.NewRequest(http.MethodGet, "http://anything.example/ignored", nil)
+	req.Host = "anything.example"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("default pool status = %d; want 202", rec.Code)
+	}
+	if strings.Contains(h.MetricsText(), "loadbear_route_requests_total") &&
+		!strings.Contains(h.MetricsText(), `loadbear_route_requests_total{route=`) {
+		t.Fatal("default pool unexpectedly emitted route series")
+	}
+}
+
+func TestRouteTrafficSplitByHostAndPath(t *testing.T) {
+	apiHits := atomic.Int32{}
+	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		apiHits.Add(1)
+		_, _ = io.WriteString(w, "api")
+	}))
+	defer apiServer.Close()
+	assetHits := atomic.Int32{}
+	assetServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		assetHits.Add(1)
+		_, _ = io.WriteString(w, "assets")
+	}))
+	defer assetServer.Close()
+	cfg := testConfig()
+	cfg.Backends = []config.BackendConfig{
+		{Name: "api", URL: apiServer.URL, Weight: 1},
+		{Name: "assets", URL: assetServer.URL, Weight: 1},
+	}
+	cfg.Routes = []config.RouteConfig{
+		{Name: "api-v1", Host: "api.example.com", Path: "/v1", Backends: []string{"api"}, Strategy: "least_connections"},
+		{Name: "assets", Host: "*.example.com", Path: "/assets", Backends: []string{"assets"}},
+		{Name: "catchall", Backends: []string{"api"}},
+	}
+	h, _ := testHandler(t, cfg, apiServer, assetServer)
+
+	req := httptest.NewRequest(http.MethodGet, "http://api.example.com/v1/users", nil)
+	req.Host = "api.example.com"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.String() != "api" {
+		t.Fatalf("API route response = %d %q", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "http://cdn.example.com/assets/logo.png", nil)
+	req.Host = "cdn.example.com"
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.String() != "assets" {
+		t.Fatalf("asset route response = %d %q", rec.Code, rec.Body.String())
+	}
+	if apiHits.Load() != 1 || assetHits.Load() != 1 {
+		t.Fatalf("route hit counts api=%d assets=%d", apiHits.Load(), assetHits.Load())
+	}
+}
+
+func TestRouteNoMatchAndCatchAll(t *testing.T) {
+	cfg := testConfig()
+	cfg.Backends = []config.BackendConfig{
+		{Name: "api", URL: "http://127.0.0.1:8081", Weight: 1},
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer server.Close()
+	cfg.Backends[0].URL = server.URL
+
+	noMatchCfg := *cfg
+	noMatchCfg.Routes = []config.RouteConfig{{Name: "api", Host: "api.example", Backends: []string{"api"}}}
+	h, _ := testHandler(t, &noMatchCfg, server)
+	req := httptest.NewRequest(http.MethodGet, "http://other.example/", nil)
+	req.Host = "other.example"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound || rec.Body.String() != "no route matched\n" {
+		t.Fatalf("no-match response = %d %q", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(h.MetricsText(), `loadbear_route_no_match_total{reason="no_match"} 1`) {
+		t.Fatalf("no-match metric missing:\n%s", h.MetricsText())
+	}
+
+	catchCfg := *cfg
+	catchCfg.Routes = []config.RouteConfig{{Name: "catchall", Backends: []string{"api"}}}
+	h, _ = testHandler(t, &catchCfg, server)
+	req = httptest.NewRequest(http.MethodGet, "http://anything.example/a/../b", nil)
+	req.Host = "anything.example"
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("catch-all status = %d", rec.Code)
+	}
+	if !strings.Contains(h.MetricsText(), `loadbear_route_requests_total{route="catchall"} 1`) {
+		t.Fatalf("catch-all route metric missing:\n%s", h.MetricsText())
+	}
+}
+
+func TestRouteTableMatcherPrecedence(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Backends = []config.BackendConfig{
+		{Name: "api", URL: "http://127.0.0.1:8081", Weight: 1},
+		{Name: "fallback", URL: "http://127.0.0.1:8082", Weight: 1},
+	}
+	cfg.Routes = []config.RouteConfig{
+		{Name: "catchall", Backends: []string{"fallback"}},
+		{Name: "wildcard-short", Host: "*.example", Path: "/api", Backends: []string{"fallback"}},
+		{Name: "wildcard-long", Host: "*.sub.example", Path: "/api", Backends: []string{"api"}},
+		{Name: "exact-short", Host: "api.sub.example", Path: "/", Backends: []string{"fallback"}},
+		{Name: "exact-long", Host: "api.sub.example", Path: "/api/v1", Backends: []string{"api"}, Strategy: "least_connections"},
+		{Name: "tie-first", Host: "tie.example", Path: "/v1", Backends: []string{"api"}},
+		{Name: "tie-second", Host: "tie.example", Path: "/v1", Backends: []string{"fallback"}},
+	}
+	registry := map[string]*backend.Backend{}
+	for _, item := range cfg.Backends {
+		b, err := backend.New(item.URL, item.Weight)
+		if err != nil {
+			t.Fatal(err)
+		}
+		registry[item.Name] = b
+	}
+	table, err := NewRouteTable(&cfg, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exactRoute := table.Match("api.sub.example", "/api/v1/users")
+	if exactRoute == nil {
+		t.Fatal("exact route was not matched")
+	}
+	if _, ok := exactRoute.Strategy.(*balancer.LeastConnections); !ok {
+		t.Fatal("exact route strategy override was not applied")
+	}
+	for _, test := range []struct {
+		name, host, requestPath, want string
+	}{
+		{name: "exact longest path", host: "api.sub.example:8443", requestPath: "/api/v1/users", want: "exact-long"},
+		{name: "exact shorter path", host: "api.sub.example", requestPath: "/other", want: "exact-short"},
+		{name: "wildcard longest suffix", host: "x.sub.example", requestPath: "/api/items", want: "wildcard-long"},
+		{name: "wildcard fallback", host: "x.example", requestPath: "/api/items", want: "wildcard-short"},
+		{name: "normalization", host: "none.example", requestPath: "/a/../b", want: "catchall"},
+		{name: "tie declaration", host: "tie.example", requestPath: "/v1/x", want: "tie-first"},
+		{name: "no match", host: "none.example", requestPath: "/none", want: "catchall"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			route := table.Match(test.host, test.requestPath)
+			if route == nil || route.Name != test.want {
+				got := ""
+				if route != nil {
+					got = route.Name
+				}
+				t.Fatalf("Match(%q, %q) = %q; want %q", test.host, test.requestPath, got, test.want)
+			}
+		})
+	}
 }
 
 func configWithCircuitFailureStatuses(t *testing.T, statusCodes []int, urls ...string) *config.Config {
