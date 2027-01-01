@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Added cipher-suite labels to successful TLS handshake metrics using stdlib IANA cipher names.
+
+### Changed
+- TLS certificate and key paths are now checked for existence and readability during config load and reload validation.
+- TLS handshake failure metrics now expose a bounded `version` label; cipher is not emitted for failures.
+
 ## [0.6.0] - 2027-01-01
 
 ### Added

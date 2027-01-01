@@ -2,6 +2,7 @@ package metrics_test
 
 import (
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -279,14 +280,14 @@ func TestStableBackendLabelsSurviveOrderAndReload(t *testing.T) {
 
 func TestTLSHandshakeMetrics(t *testing.T) {
 	collector := metrics.New(nil)
-	collector.RecordTLSHandshake(0x0303)
-	collector.RecordTLSHandshake(0x0304)
+	collector.RecordTLSHandshake(0x0303, tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256)
+	collector.RecordTLSHandshake(0x0304, tls.TLS_AES_128_GCM_SHA256)
 	collector.RecordTLSHandshakeFailure()
 	text := collector.PrometheusText()
 	for _, metric := range []string{
-		`loadbear_tls_handshakes_total{version="tls1.2"} 1`,
-		`loadbear_tls_handshakes_total{version="tls1.3"} 1`,
-		"loadbear_tls_handshake_failures_total 1",
+		`loadbear_tls_handshakes_total{version="tls1.2",cipher_suite="TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"} 1`,
+		`loadbear_tls_handshakes_total{version="tls1.3",cipher_suite="TLS_AES_128_GCM_SHA256"} 1`,
+		`loadbear_tls_handshake_failures_total{version="unknown"} 1`,
 	} {
 		if !strings.Contains(text, metric) {
 			t.Errorf("TLS metrics missing %q:\n%s", metric, text)

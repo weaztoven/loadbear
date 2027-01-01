@@ -323,8 +323,8 @@ Metrics reference:
 | `loadbear_circuit_state` | gauge | `backend` | Circuit state (`0` closed, `1` open, `2` half-open). |
 | `loadbear_passive_ejections_total` | counter | none | Passive backend ejections observed. |
 | `loadbear_passive_half_open_admissions_total` | counter | none | Passive half-open re-admissions observed. |
-| `loadbear_tls_handshakes_total` | counter | `version` (`tls1.2`, `tls1.3`) | Successful TLS handshakes by negotiated TLS version. |
-| `loadbear_tls_handshake_failures_total` | counter | none | Failed TLS handshakes. |
+| `loadbear_tls_handshakes_total` | counter | `version` (`tls1.2`, `tls1.3`), `cipher_suite` (IANA name) | Successful TLS handshakes by negotiated TLS version and stdlib IANA cipher-suite name (for example `TLS_AES_128_GCM_SHA256`). |
+| `loadbear_tls_handshake_failures_total` | counter | `version` (`unknown`, `tls1.2`, `tls1.3`) | Failed TLS handshakes; cipher is unavailable before a handshake succeeds. |
 | `loadbear_active_tunnels` | gauge | none | Current upgraded tunnels. |
 | `loadbear_backend_active_tunnels` | gauge | `backend` | Current upgraded tunnels per backend. |
 | `loadbear_tunnel_duration_seconds` | histogram | `le` | Completed upgraded-tunnel duration buckets, sum, and count. |

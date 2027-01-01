@@ -101,7 +101,7 @@ func (r *tlsRuntime) tlsConfig() *tls.Config {
 		GetCertificate: reloader.getCertificate,
 		VerifyConnection: func(state tls.ConnectionState) error {
 			if r.metrics != nil {
-				r.metrics.RecordTLSHandshake(state.Version)
+				r.metrics.RecordTLSHandshake(state.Version, state.CipherSuite)
 			}
 			return nil
 		},

@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"log/slog"
 	"math/big"
@@ -101,11 +102,11 @@ func TestTLSHTTP1AndHTTP2(t *testing.T) {
 	certFile, keyFile := writeTestCertificate(t, dir, "server.crt", "server.key", "localhost")
 	address := freeTLSAddress(t)
 	cfg := config.TLSConfig{Listen: address, CertFile: certFile, KeyFile: keyFile, MinVersion: "1.2"}
-	_, server := startTLSTestRuntime(t, cfg)
+	runtime, server := startTLSTestRuntime(t, cfg)
 	url := "https://" + address
 
 	h1 := &http.Client{Transport: &http.Transport{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}},
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}},
 	}}
 	res, err := h1.Get(url)
 	if err != nil {
@@ -118,9 +119,13 @@ func TestTLSHTTP1AndHTTP2(t *testing.T) {
 	if res.Proto != "HTTP/1.1" {
 		t.Fatalf("HTTP/1.1 negotiated protocol = %q; want HTTP/1.1", res.Proto)
 	}
+	h1Cipher := tls.CipherSuiteName(res.TLS.CipherSuite)
+	if h1Cipher == "" {
+		t.Fatal("HTTP/1.1 handshake returned unknown cipher suite")
+	}
 
 	h2 := &http.Client{Transport: &http.Transport{
-		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12, NextProtos: []string{"h2"}},
+		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, NextProtos: []string{"h2"}},
 		ForceAttemptHTTP2: true,
 	}}
 	res, err = h2.Get(url)
@@ -133,6 +138,16 @@ func TestTLSHTTP1AndHTTP2(t *testing.T) {
 	}
 	if res.Proto != "HTTP/2.0" {
 		t.Fatalf("HTTP/2 negotiated protocol = %q; want HTTP/2.0", res.Proto)
+	}
+	h2Cipher := tls.CipherSuiteName(res.TLS.CipherSuite)
+	if h2Cipher == "" {
+		t.Fatal("HTTP/2 handshake returned unknown cipher suite")
+	}
+	text := runtime.metrics.PrometheusText()
+	h1Metric := fmt.Sprintf(`loadbear_tls_handshakes_total{version="tls1.2",cipher_suite="%s"} 1`, h1Cipher)
+	h2Metric := fmt.Sprintf(`loadbear_tls_handshakes_total{version="tls1.3",cipher_suite="%s"} 1`, h2Cipher)
+	if !strings.Contains(text, h1Metric) || !strings.Contains(text, h2Metric) {
+		t.Fatalf("cipher-suite metrics missing: h1=%q h2=%q\n%s", h1Metric, h2Metric, text)
 	}
 	if server == nil {
 		t.Fatal("TLS server was not created")
@@ -277,6 +292,36 @@ func TestTLSReloadBlockAddRemove(t *testing.T) {
 	redirect.Configure(false, "")
 	if runtime.Server() != nil {
 		t.Fatal("reload did not remove TLS listener")
+	}
+}
+
+func TestTLSReloadMissingCertificateLeavesListenerIntact(t *testing.T) {
+	dir := t.TempDir()
+	certFile, keyFile := writeTestCertificate(t, dir, "server.crt", "server.key", "localhost")
+	address := freeTLSAddress(t)
+	cfg := config.TLSConfig{Listen: address, CertFile: certFile, KeyFile: keyFile, MinVersion: "1.2"}
+	runtime, _ := startTLSTestRuntime(t, cfg)
+
+	missing := config.TLSConfig{
+		Listen: address, CertFile: filepath.Join(dir, "missing.crt"), KeyFile: keyFile, MinVersion: "1.2",
+	}
+	if err := runtime.Reload(missing); err == nil {
+		t.Fatal("reload with missing certificate succeeded")
+	}
+	if runtime.Server() == nil {
+		t.Fatal("missing-certificate reload stopped the live listener")
+	}
+
+	client := &http.Client{Transport: &http.Transport{
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+	}}
+	res, err := client.Get("https://" + address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("live listener status after rejected reload = %d", res.StatusCode)
 	}
 }
 

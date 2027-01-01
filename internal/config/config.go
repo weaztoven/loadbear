@@ -224,6 +224,30 @@ func DefaultConfig() Config {
 	}
 }
 
+func validateTLSFile(key, path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("%s: %q: file not found (required when proxy.tls.listen is set)", key, path)
+		}
+		return fmt.Errorf("%s: %q: file unreadable (required when proxy.tls.listen is set): %w", key, path, err)
+	}
+	if info.IsDir() {
+		return fmt.Errorf("%s: %q: file unreadable (required when proxy.tls.listen is set)", key, path)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0444 == 0 {
+		return fmt.Errorf("%s: %q: file unreadable (required when proxy.tls.listen is set)", key, path)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("%s: %q: file unreadable (required when proxy.tls.listen is set): %w", key, path, err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("%s: %q: file unreadable (required when proxy.tls.listen is set): %w", key, path, err)
+	}
+	return nil
+}
+
 func Load(path string) (*Config, error) {
 	cfg := DefaultConfig()
 	if path == "" {
@@ -350,12 +374,12 @@ func (c *Config) Validate() error {
 	tlsListen := strings.TrimSpace(c.Proxy.TLS.Listen)
 	if tlsListen != "" {
 		if strings.TrimSpace(c.Proxy.TLS.CertFile) == "" {
-			return fmt.Errorf("proxy.tls.cert_file=%q is invalid; set it to a certificate file path when proxy.tls.listen=%q",
-				c.Proxy.TLS.CertFile, tlsListen)
+			return fmt.Errorf("proxy.tls.cert_file: %q: file not found (required when proxy.tls.listen is set)",
+				c.Proxy.TLS.CertFile)
 		}
 		if strings.TrimSpace(c.Proxy.TLS.KeyFile) == "" {
-			return fmt.Errorf("proxy.tls.key_file=%q is invalid; set it to a private key file path when proxy.tls.listen=%q",
-				c.Proxy.TLS.KeyFile, tlsListen)
+			return fmt.Errorf("proxy.tls.key_file: %q: file not found (required when proxy.tls.listen is set)",
+				c.Proxy.TLS.KeyFile)
 		}
 		if _, _, err := net.SplitHostPort(tlsListen); err != nil {
 			return fmt.Errorf("proxy.tls.listen=%q is invalid; set a host:port address such as 127.0.0.1:8443: %w",
@@ -369,7 +393,15 @@ func (c *Config) Validate() error {
 	switch c.Proxy.TLS.MinVersion {
 	case "", "1.2", "1.3":
 	default:
-		return fmt.Errorf("proxy.tls.min_version=%q is invalid; set it to \"1.2\" or \"1.3\"", c.Proxy.TLS.MinVersion)
+		return fmt.Errorf("proxy.tls.min_version: invalid %q, must be \"1.2\" or \"1.3\"", c.Proxy.TLS.MinVersion)
+	}
+	if tlsListen != "" {
+		if err := validateTLSFile("proxy.tls.cert_file", c.Proxy.TLS.CertFile); err != nil {
+			return err
+		}
+		if err := validateTLSFile("proxy.tls.key_file", c.Proxy.TLS.KeyFile); err != nil {
+			return err
+		}
 	}
 	if c.RateLimit.Rate <= 0 {
 		return errors.New("rate_limit.rate must be positive")

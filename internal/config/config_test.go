@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -365,18 +366,82 @@ func TestTLSConfigValidation(t *testing.T) {
 		})
 	}
 	cfg := validConfig()
+	dir := t.TempDir()
+	certFile := filepath.Join(dir, "server.crt")
+	keyFile := filepath.Join(dir, "server.key")
+	if err := os.WriteFile(certFile, []byte("cert"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile, []byte("key"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	cfg.Proxy.TLS.Listen = "127.0.0.1:8443"
-	cfg.Proxy.TLS.CertFile = "server.crt"
-	cfg.Proxy.TLS.KeyFile = "server.key"
+	cfg.Proxy.TLS.CertFile = certFile
+	cfg.Proxy.TLS.KeyFile = keyFile
 	cfg.Proxy.TLS.MinVersion = "1.3"
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("valid TLS config rejected: %v", err)
 	}
 }
 
+func TestTLSFileValidationErrors(t *testing.T) {
+	dir := t.TempDir()
+	certFile := filepath.Join(dir, "server.crt")
+	keyFile := filepath.Join(dir, "server.key")
+	if err := os.WriteFile(certFile, []byte("cert"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile, []byte("key"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name      string
+		certFile  string
+		keyFile   string
+		wantError string
+	}{
+		{name: "missing cert", certFile: filepath.Join(dir, "missing.crt"), keyFile: keyFile,
+			wantError: fmt.Sprintf("proxy.tls.cert_file: %q: file not found (required when proxy.tls.listen is set)", filepath.Join(dir, "missing.crt"))},
+		{name: "missing key", certFile: certFile, keyFile: filepath.Join(dir, "missing.key"),
+			wantError: fmt.Sprintf("proxy.tls.key_file: %q: file not found (required when proxy.tls.listen is set)", filepath.Join(dir, "missing.key"))},
+		{name: "unreadable cert", certFile: dir, keyFile: keyFile,
+			wantError: fmt.Sprintf("proxy.tls.cert_file: %q: file unreadable (required when proxy.tls.listen is set)", dir)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := validConfig()
+			cfg.Proxy.TLS.Listen = "127.0.0.1:8443"
+			cfg.Proxy.TLS.CertFile = test.certFile
+			cfg.Proxy.TLS.KeyFile = test.keyFile
+			if err := cfg.Validate(); err == nil ||
+				!strings.Contains(err.Error(), test.wantError) ||
+				!strings.Contains(err.Error(), "(required when proxy.tls.listen is set)") {
+				t.Fatalf("Validate() error = %v; want %q", err, test.wantError)
+			}
+		})
+	}
+}
+
+func TestTLSMinVersionErrorText(t *testing.T) {
+	cfg := validConfig()
+	cfg.Proxy.TLS.MinVersion = "1.1"
+	err := cfg.Validate()
+	if err == nil || err.Error() != `proxy.tls.min_version: invalid "1.1", must be "1.2" or "1.3"` {
+		t.Fatalf("min version error = %v", err)
+	}
+}
+
 func TestLoadTLSConfigAndDefaults(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tls.yaml")
-	data := []byte("backends:\n  - url: http://127.0.0.1:8081\n    weight: 1\nproxy:\n  tls:\n    listen: \"127.0.0.1:8443\"\n    cert_file: \"server.crt\"\n    key_file: \"server.key\"\n    redirect_http: true\n")
+	dir := t.TempDir()
+	certFile := filepath.Join(dir, "server.crt")
+	keyFile := filepath.Join(dir, "server.key")
+	if err := os.WriteFile(certFile, []byte("cert"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile, []byte("key"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("backends:\n  - url: http://127.0.0.1:8081\n    weight: 1\nproxy:\n  tls:\n    listen: \"127.0.0.1:8443\"\n    cert_file: " + fmt.Sprintf("%q", certFile) + "\n    key_file: " + fmt.Sprintf("%q", keyFile) + "\n    redirect_http: true\n")
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}

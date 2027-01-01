@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"crypto/sha256"
+	"crypto/tls"
 	"fmt"
 	"sort"
 	"strconv"
@@ -33,6 +34,11 @@ type tunnelClosedKey struct {
 	reason  string
 }
 
+type tlsHandshakeKey struct {
+	version     string
+	cipherSuite string
+}
+
 type BackendStatus struct {
 	URL               string `json:"url"`
 	Name              string `json:"name"`
@@ -54,8 +60,8 @@ type Metrics struct {
 	retryAttempts        uint64
 	passiveEjections     uint64
 	passiveHalfOpen      uint64
-	tlsHandshakes        map[string]uint64
-	tlsHandshakeFailures uint64
+	tlsHandshakes        map[tlsHandshakeKey]uint64
+	tlsHandshakeFailures map[string]uint64
 	latencyBuckets       []float64
 	latencyBucketCount   []uint64
 	latencySum           float64
@@ -71,15 +77,16 @@ type Metrics struct {
 func New(backends []*backend.Backend) *Metrics {
 	buckets := []float64{0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
 	return &Metrics{
-		Backends:           append([]*backend.Backend(nil), backends...),
-		requestStatus:      make(map[string]uint64),
-		tlsHandshakes:      make(map[string]uint64),
-		latencyBuckets:     buckets,
-		latencyBucketCount: make([]uint64, len(buckets)),
-		backendTunnels:     make(map[*backend.Backend]int64),
-		tunnelClosed:       make(map[tunnelClosedKey]uint64),
-		tunnelBuckets:      []float64{1, 5, 15, 60, 300, 900, 3600},
-		tunnelBucketCount:  make([]uint64, 7),
+		Backends:             append([]*backend.Backend(nil), backends...),
+		requestStatus:        make(map[string]uint64),
+		tlsHandshakes:        make(map[tlsHandshakeKey]uint64),
+		tlsHandshakeFailures: make(map[string]uint64),
+		latencyBuckets:       buckets,
+		latencyBucketCount:   make([]uint64, len(buckets)),
+		backendTunnels:       make(map[*backend.Backend]int64),
+		tunnelClosed:         make(map[tunnelClosedKey]uint64),
+		tunnelBuckets:        []float64{1, 5, 15, 60, 300, 900, 3600},
+		tunnelBucketCount:    make([]uint64, 7),
 	}
 }
 
@@ -145,19 +152,31 @@ func (m *Metrics) RecordPassiveHalfOpen() {
 	m.mu.Unlock()
 }
 
-func (m *Metrics) RecordTLSHandshake(version uint16) {
-	label := "tls1.2"
+func (m *Metrics) RecordTLSHandshake(version uint16, cipherSuite uint16) {
+	versionLabel := "tls1.2"
 	if version >= 0x0304 {
-		label = "tls1.3"
+		versionLabel = "tls1.3"
+	}
+	cipherLabel := tls.CipherSuiteName(cipherSuite)
+	if cipherLabel == "" {
+		cipherLabel = "unknown"
 	}
 	m.mu.Lock()
-	m.tlsHandshakes[label]++
+	m.tlsHandshakes[tlsHandshakeKey{version: versionLabel, cipherSuite: cipherLabel}]++
 	m.mu.Unlock()
 }
 
-func (m *Metrics) RecordTLSHandshakeFailure() {
+func (m *Metrics) RecordTLSHandshakeFailure(version ...uint16) {
+	versionLabel := "unknown"
+	if len(version) > 0 {
+		if version[0] >= 0x0304 {
+			versionLabel = "tls1.3"
+		} else {
+			versionLabel = "tls1.2"
+		}
+	}
 	m.mu.Lock()
-	m.tlsHandshakeFailures++
+	m.tlsHandshakeFailures[versionLabel]++
 	m.mu.Unlock()
 }
 
@@ -310,12 +329,26 @@ func (m *Metrics) PrometheusText() string {
 	fmt.Fprintf(&b, "loadbear_passive_half_open_admissions_total %d\n", m.passiveHalfOpen)
 	b.WriteString("# HELP loadbear_tls_handshakes_total Total number of successful TLS handshakes by TLS version.\n")
 	b.WriteString("# TYPE loadbear_tls_handshakes_total counter\n")
-	for _, version := range []string{"tls1.2", "tls1.3"} {
-		fmt.Fprintf(&b, "loadbear_tls_handshakes_total{version=\"%s\"} %d\n", version, m.tlsHandshakes[version])
+	keys := make([]tlsHandshakeKey, 0, len(m.tlsHandshakes))
+	for key := range m.tlsHandshakes {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].version == keys[j].version {
+			return keys[i].cipherSuite < keys[j].cipherSuite
+		}
+		return keys[i].version < keys[j].version
+	})
+	for _, key := range keys {
+		fmt.Fprintf(&b, "loadbear_tls_handshakes_total{version=\"%s\",cipher_suite=\"%s\"} %d\n",
+			key.version, escapeLabel(key.cipherSuite), m.tlsHandshakes[key])
 	}
 	b.WriteString("# HELP loadbear_tls_handshake_failures_total Total number of failed TLS handshakes.\n")
 	b.WriteString("# TYPE loadbear_tls_handshake_failures_total counter\n")
-	fmt.Fprintf(&b, "loadbear_tls_handshake_failures_total %d\n", m.tlsHandshakeFailures)
+	failureVersions := []string{"unknown", "tls1.2", "tls1.3"}
+	for _, version := range failureVersions {
+		fmt.Fprintf(&b, "loadbear_tls_handshake_failures_total{version=\"%s\"} %d\n", version, m.tlsHandshakeFailures[version])
+	}
 	b.WriteString("# HELP loadbear_failures_total Total number of failing requests.\n")
 	b.WriteString("# TYPE loadbear_failures_total counter\n")
 	fmt.Fprintf(&b, "loadbear_failures_total %d\n", m.failureCount)
