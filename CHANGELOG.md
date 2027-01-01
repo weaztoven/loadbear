@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Fixed TLS HTTP/2 listener negotiation on Go 1.24 by serving TLS listeners through `http.Server.ServeTLS`, which enables the stdlib HTTP/2 server configuration consistently across supported Go toolchains.
+
 ### Added
 - Added opt-in TLS termination with HTTP/2 and HTTP/1.1 ALPN, configurable minimum TLS version, HTTP-to-HTTPS 308 redirect, disk-backed certificate rotation, and zero-downtime SIGHUP certificate reload.
 - Added bounded `loadbear_tls_handshakes_total` and `loadbear_tls_handshake_failures_total` metrics.

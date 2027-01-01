@@ -115,6 +115,9 @@ func TestTLSHTTP1AndHTTP2(t *testing.T) {
 	if res.StatusCode != http.StatusOK || res.ProtoMajor != 1 {
 		t.Fatalf("HTTP/1.1 response = %d %s", res.StatusCode, res.Proto)
 	}
+	if res.Proto != "HTTP/1.1" {
+		t.Fatalf("HTTP/1.1 negotiated protocol = %q; want HTTP/1.1", res.Proto)
+	}
 
 	h2 := &http.Client{Transport: &http.Transport{
 		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12, NextProtos: []string{"h2"}},
@@ -127,6 +130,9 @@ func TestTLSHTTP1AndHTTP2(t *testing.T) {
 	_ = res.Body.Close()
 	if res.StatusCode != http.StatusOK || res.ProtoMajor != 2 {
 		t.Fatalf("HTTP/2 response = %d %s", res.StatusCode, res.Proto)
+	}
+	if res.Proto != "HTTP/2.0" {
+		t.Fatalf("HTTP/2 negotiated protocol = %q; want HTTP/2.0", res.Proto)
 	}
 	if server == nil {
 		t.Fatal("TLS server was not created")

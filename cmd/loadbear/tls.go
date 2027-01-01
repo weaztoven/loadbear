@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -47,58 +48,15 @@ func (r *certificateReloader) getCertificate(*tls.ClientHelloInfo) (*tls.Certifi
 	return &cert, nil
 }
 
-type tlsObservedConn struct {
-	*tls.Conn
-	metrics *metrics.Metrics
-	once    sync.Once
-	err     error
-}
-
-func (c *tlsObservedConn) handshake() error {
-	c.once.Do(func() {
-		c.err = c.Conn.Handshake()
-		if c.err != nil {
-			if c.metrics != nil {
-				c.metrics.RecordTLSHandshakeFailure()
-			}
-			return
-		}
-		if c.metrics != nil {
-			c.metrics.RecordTLSHandshake(c.ConnectionState().Version)
-		}
-	})
-	return c.err
-}
-
-func (c *tlsObservedConn) Read(p []byte) (int, error) {
-	if err := c.handshake(); err != nil {
-		return 0, err
-	}
-	return c.Conn.Read(p)
-}
-
-func (c *tlsObservedConn) Write(p []byte) (int, error) {
-	if err := c.handshake(); err != nil {
-		return 0, err
-	}
-	return c.Conn.Write(p)
-}
-
-type tlsObservedListener struct {
-	net.Listener
+type tlsHandshakeErrorWriter struct {
 	metrics *metrics.Metrics
 }
 
-func (l *tlsObservedListener) Accept() (net.Conn, error) {
-	conn, err := l.Listener.Accept()
-	if err != nil {
-		return nil, err
+func (w tlsHandshakeErrorWriter) Write(p []byte) (int, error) {
+	if w.metrics != nil && strings.Contains(string(p), "TLS handshake error") {
+		w.metrics.RecordTLSHandshakeFailure()
 	}
-	tlsConn, ok := conn.(*tls.Conn)
-	if !ok {
-		return conn, nil
-	}
-	return &tlsObservedConn{Conn: tlsConn, metrics: l.metrics}, nil
+	return len(p), nil
 }
 
 type tlsRuntime struct {
@@ -141,6 +99,12 @@ func (r *tlsRuntime) tlsConfig() *tls.Config {
 		MinVersion:     minTLSVersion(r.cfg.MinVersion),
 		NextProtos:     []string{"h2", "http/1.1"},
 		GetCertificate: reloader.getCertificate,
+		VerifyConnection: func(state tls.ConnectionState) error {
+			if r.metrics != nil {
+				r.metrics.RecordTLSHandshake(state.Version)
+			}
+			return nil
+		},
 	}
 }
 
@@ -159,21 +123,20 @@ func (r *tlsRuntime) Start(cfg config.TLSConfig) error {
 		return fmt.Errorf("listen for TLS on proxy.tls.listen=%q: %w", cfg.Listen, err)
 	}
 	tlsConfig := r.tlsConfig()
-	tlsListener := tls.NewListener(raw, tlsConfig)
-	observed := &tlsObservedListener{Listener: tlsListener, metrics: r.metrics}
 	server := &http.Server{
 		Addr: cfg.Listen, Handler: r.handler, TLSConfig: tlsConfig,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       r.handlerTimeout(), WriteTimeout: r.handlerTimeout(),
 		IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20,
+		ErrorLog: log.New(tlsHandshakeErrorWriter{metrics: r.metrics}, "", 0),
 	}
 	done := make(chan struct{})
 	r.server = server
-	r.listener = observed
+	r.listener = raw
 	r.done = done
 	go func() {
 		defer close(done)
-		if err := server.Serve(observed); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := server.ServeTLS(raw, "", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			r.logger.Error("TLS proxy server stopped unexpectedly", "listen", cfg.Listen, "error", err)
 		}
 	}()
