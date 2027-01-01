@@ -3,6 +3,8 @@ admin_listen: ":9090"
 log_level: "info"
 log_format: "json"
 strategy: "round_robin"
+admin:
+  pprof: false
 
 backends:
   - url: "http://fakebackend-1:8081"
@@ -32,10 +34,13 @@ proxy:
   tls_handshake_timeout: "10s"
   dial_timeout: "5s"
   request_timeout: "30s"
+  # request_timeout_budget: "2s" # Optional: single deadline across all attempts
   retry_max_attempts: 2
   retry_backoff: "100ms"
   circuit_failure_threshold: 5
   circuit_cooldown: "30s"
+  circuit_failure_statuses: []
+  circuit_count_tunnel_errors: false
 
 rate_limit:
   enabled: true

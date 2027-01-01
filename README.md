@@ -70,6 +70,12 @@ loadbear is a small, dependency-light HTTP reverse proxy that distributes reques
 
 ## Quick start
 
+1. Install or build: `go install github.com/weaztoven/loadbear/cmd/loadbear@latest`
+2. Start backends: `go run ./cmd/fakebackend --port 8081 --name b1`
+3. Copy an example config: `cp examples/config.example.yaml loadbear.yaml`
+4. Run LoadBear: `go run ./cmd/loadbear --config loadbear.yaml`
+5. Test: `curl -s http://127.0.0.1:8080/`
+
 ### From source
 
 Start three fake backends, each in its own terminal:
@@ -212,13 +218,13 @@ On SIGINT or SIGTERM, loadbear stops accepting new work and allows regular HTTP 
 
 ## Algorithm comparison
 
-| Strategy | Selection behavior | Uses weights | Client affinity |
-|---|---|---:|---|
-| `round_robin` | Cycles across currently eligible backends. | No | No |
-| `smooth_weighted_round_robin` | Smoothly distributes selections in proportion to backend weights. | Yes | No |
-| `weighted_round_robin` | Alias of `smooth_weighted_round_robin`; uses backend weights. | Yes | No |
-| `least_connections` | Selects the eligible backend with the fewest active proxied connections. | No | No |
-| `ip_hash` | Hashes the client IP to select an eligible backend. | No | Yes, for a stable backend list |
+| Strategy | When to use | Pros | Cons |
+|---|---|---|---|
+| `round_robin` | General-purpose, evenly sized backends | Simple, predictable, even distribution | Ignores backend load and weights |
+| `smooth_weighted_round_robin` | Backends have known relative capacity | Smooth weighted distribution, avoids bursty one-step changes | Requires accurate backend weights |
+| `weighted_round_robin` | Alias preferred for explicit weighted configuration | Same behavior as `smooth_weighted_round_robin` | Alias only; not a separate algorithm |
+| `least_connections` | Variable request duration or unequal current load | Routes to the least loaded eligible backend | Slightly more selection state; tie-breaking follows backend order |
+| `ip_hash` | Stateless session affinity with a stable backend set | Same trusted client IP generally maps to the same backend | Changing the backend set may remap clients; uses peer IP unless XFF is trusted |
 
 Unhealthy or circuit-open backends are excluded by selection.
 
@@ -251,18 +257,53 @@ The `/status` endpoint exposes backend URLs and topology. Keep the admin listene
 
 `uptime_seconds` is process uptime in seconds. `config_id` is a 64-character SHA-256 identifier derived from normalized effective configuration; it excludes raw configuration content and is safe to expose as an identifier. Reloads that preserve normalized configuration keep the same identifier.
 
+Status field reference:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `uptime_seconds` | number | Process uptime in seconds. |
+| `config_id` | string | 64-character normalized-config SHA-256 identifier. |
+| `backends` | array | Backend state entries. |
+| `backends[].url` | string | Configured backend URL. |
+| `backends[].name` | string | Backend host name. |
+| `backends[].healthy` | boolean | Active/passive health flag. |
+| `backends[].active_connections` | integer | Current active proxied connections. |
+| `backends[].total_requests` | integer | Backend upstream attempts. |
+| `backends[].total_failures` | integer | Recorded backend failures. |
+| `backends[].circuit_state` | string | `closed`, `open`, or `half-open`. |
+| `backends[].weight` | integer | Current positive backend weight. |
+
 `GET /metrics` returns Prometheus text with cumulative request- and tunnel-duration buckets, `_sum`/`_count`, per-backend request/failure counters, active connection/tunnel and circuit-state gauges, a rate-limited counter, and per-backend tunnel-close counters. Per-backend request and failure counters include upstream attempts; global request and latency series describe the final proxied request result, while rate-limited requests have their own counter. Emitted tunnel close reasons are `client_closed`, `upstream_closed`, `upstream_error`, `shutdown_forced`, and `unknown`. `shutdown_forced` is explicit; `client_closed`, `upstream_closed`, and `upstream_error` are best-effort classifications based on observed TCP EOFs or upstream I/O errors. Client-side I/O errors and ambiguous outcomes are `unknown`. Backend label values are escaped, and backend series are sorted for stable output.
 
-Metric families also include:
-
-- `loadbear_requests_by_status_total{status="1xx|2xx|3xx|4xx|5xx|other"}`
-- `loadbear_inflight_requests`
-- `loadbear_retry_attempts_total`
-- `loadbear_passive_ejections_total`
-- `loadbear_passive_half_open_admissions_total`
-- `loadbear_backend_ejected{backend="backend-N"}`
-
 Backend labels are deterministic 12-character hex slugs prefixed by `backend-`, derived from each backend URL (for example `backend-<sha256-prefix>`). They remain unchanged across reorder, add/remove reloads, and never expose raw URLs or client addresses.
+
+**Breaking change:** dashboards that use P4 positional labels such as `backend-1` must migrate to URL-derived `backend-<12-char-hex>` labels. The new labels are stable across backend reorder and reload, but existing PromQL selectors and panel variables must be updated.
+
+To visualize these metrics in Grafana, add Prometheus as a data source pointing to the scrape endpoint, then create panels for `loadbear_requests_total`, `loadbear_request_latency_seconds`, `loadbear_backend_up`, `loadbear_circuit_state`, `loadbear_inflight_requests`, and `loadbear_passive_ejections_total`. Use `examples/prometheus.yml` as the scrape configuration.
+
+Metrics reference:
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `loadbear_requests_total` | counter | none | Client requests completed once regardless of retries. |
+| `loadbear_requests_by_status_total` | counter | `status` (`1xx`, `2xx`, `3xx`, `4xx`, `5xx`, `other`) | Completed client requests by bounded HTTP status class. |
+| `loadbear_inflight_requests` | gauge | none | Current in-flight client requests. |
+| `loadbear_failures_total` | counter | none | Completed client requests classified as failures. |
+| `loadbear_retry_attempts_total` | counter | none | Additional upstream attempts started after the initial attempt. |
+| `loadbear_rate_limited_total` | counter | none | Requests rejected by the rate limiter. |
+| `loadbear_request_latency_seconds` | histogram | `le` | Client request latency buckets, sum, and count. |
+| `loadbear_backend_up` | gauge | `backend` | Backend active health state (`1` up, `0` down). |
+| `loadbear_backend_ejected` | gauge | `backend` | Passive ejection state (`1` ejected, `0` admitted). |
+| `loadbear_backend_requests_total` | counter | `backend` | Upstream attempts sent to each backend. |
+| `loadbear_backend_failures_total` | counter | `backend` | Failures attributed to each backend. |
+| `loadbear_backend_active_connections` | gauge | `backend` | Current active connections per backend. |
+| `loadbear_circuit_state` | gauge | `backend` | Circuit state (`0` closed, `1` open, `2` half-open). |
+| `loadbear_passive_ejections_total` | counter | none | Passive backend ejections observed. |
+| `loadbear_passive_half_open_admissions_total` | counter | none | Passive half-open re-admissions observed. |
+| `loadbear_active_tunnels` | gauge | none | Current upgraded tunnels. |
+| `loadbear_backend_active_tunnels` | gauge | `backend` | Current upgraded tunnels per backend. |
+| `loadbear_tunnel_duration_seconds` | histogram | `le` | Completed upgraded-tunnel duration buckets, sum, and count. |
+| `loadbear_tunnel_closed_total` | counter | `backend`, `reason` | Closed tunnels by stable backend label and bounded close reason. |
 
 Go profiling is disabled by default. Set `admin.pprof: true` to enable `GET /debug/pprof/` and its standard profile handlers on the admin listener. These endpoints expose runtime internals and can consume resources while collecting profiles; keep `admin_listen` private or loopback-bound and never expose the pprof routes publicly.
 

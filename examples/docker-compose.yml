@@ -1,0 +1,51 @@
+services:
+  fakebackend-1:
+    build:
+      context: ..
+      target: fakebackend
+    command: ["--port", "8081", "--name", "b1"]
+
+  fakebackend-2:
+    build:
+      context: ..
+      target: fakebackend
+    command: ["--port", "8082", "--name", "b2"]
+
+  fakebackend-3:
+    build:
+      context: ..
+      target: fakebackend
+    command: ["--port", "8083", "--name", "b3"]
+
+  loadbear:
+    build:
+      context: ..
+      target: loadbear
+    command: ["--config", "/etc/loadbear/config.yaml"]
+    volumes:
+      - ./config.docker.yaml:/etc/loadbear/config.yaml:ro
+    depends_on:
+      - fakebackend-1
+      - fakebackend-2
+      - fakebackend-3
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:9090:9090"
+
+  loadgen:
+    build:
+      context: ..
+      target: loadgen
+    command:
+      - "--url"
+      - "http://loadbear:8080/"
+      - "--duration"
+      - "24h"
+      - "--warmup"
+      - "0s"
+      - "--concurrency"
+      - "4"
+      - "--format"
+      - "json"
+    depends_on:
+      - loadbear

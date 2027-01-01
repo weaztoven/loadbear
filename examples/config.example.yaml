@@ -3,6 +3,8 @@ admin_listen: "127.0.0.1:9090"
 log_level: "info"
 log_format: "json"
 strategy: "round_robin"
+admin:
+  pprof: false
 
 # Each backend is a target server that receives proxied requests.
 backends:
@@ -38,6 +40,8 @@ proxy:
   retry_backoff: "100ms"
   circuit_failure_threshold: 5
   circuit_cooldown: "30s"
+  circuit_failure_statuses: []
+  circuit_count_tunnel_errors: false
 
 rate_limit:
   enabled: true

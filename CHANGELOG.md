@@ -5,46 +5,35 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.4.5] - 2026-12-31
+## [Unreleased]
+
+## [0.5.0] - 2027-01-01
 
 ### Added
-- Optional `proxy.request_timeout_budget`: single deadline covering all upstream attempts and retry backoff for one request. Absent or `0` leaves existing timeout behavior unchanged.
-- Bounded HTTP status-class request counters, in-flight request gauge, retry-attempts counter, passive ejection + half-open counters, and passive ejection gauge.
-- `/status` endpoint additions: uptime, config identifier (hash of normalized config). All existing JSON fields preserved.
-- `FuzzConfigParse` with CI-friendly 5-second seed run in `internal/config`.
-- Focused tests raising `cmd/loadbear` coverage to 70%+, `internal/backend` to 90%+, `internal/health` to 89%+.
-- Reload-file, signal-drain, shutdown, admin, banner, and version startup tests in `cmd/loadbear`.
+- Added `weighted_round_robin` as an alias for `smooth_weighted_round_robin`, centralized strategy validation, trusted-XFF IP-hash coverage, and benchmarks for every strategy.
+- Added opt-in passive health ejection for consecutive live dial, timeout, and 5xx failures with separate `passive_health` configuration.
+- Added `proxy.request_timeout_budget`, a request-wide deadline covering all attempts and retry backoff while preserving existing retry defaults and semantics.
+- Expanded observability with bounded status-class counters, in-flight requests, retry attempts, passive ejection and half-open counters, and passive ejection gauges.
+- Added `/status` uptime and normalized-config SHA-256 identifier fields while preserving existing backend JSON fields.
+- Added `FuzzConfigParse`, deterministic reload/health/proxy coverage tests, and benchmark coverage improvements.
 
 ### Changed
-- **Breaking change for dashboards**: backend metric labels are now deterministic URL-derived slugs instead of positional `backend-N` identifiers. Labels remain stable across reloads and when backends are added/removed/ reordered.
-- Retry semantics documented: `proxy.retry_max_attempts` counts total attempts including the initial one (`2` = one retry, `1` = retries explicitly disabled).
-- Startup-only config fields kept immutable across reloads; only P2/P3/P4 reloadable fields are swapped.
-- All remaining test `time.Sleep` synchronization replaced with deadline polling, channels, and timers.
-- P4 label scheme updated to eliminate raw-URL label cardinality risk.
+- Updated README quickstart, full config reference, strategy guidance, reload behavior, status field documentation, and complete metrics reference.
+- Added weighted, Docker Compose, and Prometheus example assets.
+- Backend metric labels now use deterministic SHA-256 URL-derived slugs, preserving series across reorder/add/remove reloads.
+- Improved P5 coverage to 70.1% for `cmd/loadbear`, 90.4% for `internal/backend`, and 89.3% for `internal/health`.
 
 ### Fixed
-- Race condition discovered during P4 validation: reload config pointer swap made handler state unsafe under concurrent reloads; corrected by keeping startup-only config immutable and synchronizing only reloadable fields.
-- `nil`-backend edge case in bounded label assignment (counting now considers only configured backends).
-- Startup-only reload behavior invariant: added backends inherit startup circuit/passive settings, not later startup-only config changes.
+- Stabilized reload cancellation assertions with deadline polling and removed bare test sleeps.
+- Corrected concurrent reload config handling and race-safe P2/P3/P4 state synchronization.
+- Removed P4 positional backend labels and nil-backend label numbering issues.
 
-## [0.4.4] - 2026-12-31
+### Docs
+- Documented P1-P5 features and v0.5.0 behavior in README, configuration examples, and Prometheus/Grafana integration guidance.
+- Added a breaking-change migration note for Prometheus backend label changes.
 
-### Added
-- Opt-in passive health ejection via the new `passive_health` config block: per-backend consecutive dial/timeout/5xx failure tracking, configurable failure threshold (default 5) and ejection cooldown (default 30s), half-open re-admission reusing existing circuit-breaker primitives. Disabled by default — existing configs behave exactly as before
-- `weighted_round_robin` strategy alias for `smooth_weighted_round_robin`
-- Per-strategy balancer benchmarks, wired into bench scripts
-- `examples/config.weighted.yaml` weighted configuration example
-- Trusted-source `X-Forwarded-For` test coverage for `ip_hash`
-
-### Changed
-- Passive health settings applied consistently at startup and on reload (centralized in `NewHandler`)
-- Centralized balancing strategy validation with actionable unknown-strategy errors
-- README and example configs updated for passive health and strategy options
-
-### Fixed
-- Stabilized health-reload cancellation test with deadline polling (replaces bare sleep)
-- Corrected per-strategy distribution test assumptions (`least_connections`, `ip_hash`)
-- Removed atomic value copy flagged by `go vet`
+### Removed
+- No backward-incompatible runtime configuration removals in v0.5.0; existing v0.4.x keys remain compatible.
 
 ## [0.4.3] - 2026-12-30
 
@@ -173,7 +162,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Graceful shutdown on termination signals.
 - Docker images and a Docker Compose demo.
 
-[Unreleased]: https://github.com/weaztoven/loadbear/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/weaztoven/loadbear/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/weaztoven/loadbear/compare/v0.4.3...v0.5.0
 [0.2.0]: https://github.com/weaztoven/loadbear/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/weaztoven/loadbear/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/weaztoven/loadbear/releases/tag/v0.1.0

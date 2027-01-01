@@ -14,7 +14,10 @@ RUN CGO_ENABLED=0 go build -trimpath \
     -o /out/loadbear ./cmd/loadbear \
     && CGO_ENABLED=0 go build -trimpath \
     -ldflags "-X github.com/weaztoven/loadbear/internal/version.Version=${VERSION} -X github.com/weaztoven/loadbear/internal/version.Commit=${COMMIT} -X github.com/weaztoven/loadbear/internal/version.BuildDate=${BUILD_DATE}" \
-    -o /out/fakebackend ./cmd/fakebackend
+    -o /out/fakebackend ./cmd/fakebackend \
+    && CGO_ENABLED=0 go build -trimpath \
+    -ldflags "-X github.com/weaztoven/loadbear/internal/version.Version=${VERSION} -X github.com/weaztoven/loadbear/internal/version.Commit=${COMMIT} -X github.com/weaztoven/loadbear/internal/version.BuildDate=${BUILD_DATE}" \
+    -o /out/loadgen ./cmd/loadgen
 
 FROM gcr.io/distroless/static-debian12:nonroot AS fakebackend
 COPY --from=build /out/fakebackend /fakebackend
@@ -25,3 +28,7 @@ COPY --from=build /out/loadbear /loadbear
 ENTRYPOINT ["/loadbear"]
 CMD ["--config", "/etc/loadbear/config.yaml"]
 EXPOSE 8080 9090
+
+FROM gcr.io/distroless/static-debian12:nonroot AS loadgen
+COPY --from=build /out/loadgen /loadgen
+ENTRYPOINT ["/loadgen"]
