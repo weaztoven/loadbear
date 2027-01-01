@@ -7,9 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2027-01-01
+
 ### Added
-- Added host/path per-route backend pools with exact, wildcard, and catch-all matching, route-specific strategies, and bounded route metrics.
+- Added host/path per-route backend pools with exact, wildcard (`*.domain`), and catch-all matching; within equal host specificity the longest normalized path prefix wins and remaining ties follow declaration order.
 - Added optional `backends[].name` and top-level `routes` configuration keys; configurations without routes retain the v0.6.1 default-pool behavior unchanged.
+- Added per-route balancing strategy overrides reusing the existing strategy validation and aliases.
+- Added `loadbear_route_requests_total{route}` and `loadbear_route_no_match_total{reason}` metrics with bounded label values.
+- Added `examples/config.routes.yaml` and a README routing section (precedence table, wildcard semantics, path normalization rules, 404 behavior, config reference rows).
 
 ## [0.6.1] - 2027-01-01
 
